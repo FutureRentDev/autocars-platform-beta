@@ -101,11 +101,11 @@ The server fixes the amount, stores the draft before redirecting, signs checkout
 
 No real payment was taken or provider account connected during implementation. Credentials, sandbox/live callback acceptance, reconciliation, refunds, VAT/invoice wording and a live merchant acceptance test remain owner setup tasks. The old simulated records are preserved as legacy database history and cannot authorise new advertisements.
 
-## Native paid-listing release blocker
+## Native listing review
 
-The native app no longer collects card numbers or simulates paid ads. Native advertisement purchases/renewals are deliberately blocked pending a native store-billing implementation. Admin and activated-business native listing workflows, browsing, enquiries, existing listing management and push remain available.
+Private sellers in the native app submit vehicles for manual review. Staff receive a review notification, with push delivery for registered admin devices, and the SMTP transport sends a review email to admin@autocars.co.za. The listing stays pending until an administrator publishes or rejects it. The native screen routes sellers through the review form and offers no checkout, payment links or renewals.
 
-This is a remaining software/release task, not merely an environment variable: paid ad space displayed within the app can require Apple/Google billing. Payfast web checkout must not be presented as a completed native-store billing solution. Configure/implement the appropriate store products, receipt validation, fulfilment and review requirements before publishing paid native listing purchases. This project is not being represented as store-release complete.
+Private advertisements created through the website retain their Payfast verification and expiry rules. If native paid ads are added later, implement the applicable store billing and receipt verification before offering them.
 
 ## Commands and verification
 

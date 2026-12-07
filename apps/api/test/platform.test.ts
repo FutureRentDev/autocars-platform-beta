@@ -238,6 +238,60 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       },
     });
     const admin = adminLogin.json().token;
+
+    const mobileSubmission = await app.inject({
+      method: "POST",
+      url: "/api/listings",
+      headers: {
+        origin,
+        "x-client": "mobile",
+        authorization: `Bearer ${seller.token}`,
+      },
+      payload: b,
+    });
+    assert.equal(mobileSubmission.statusCode, 201, mobileSubmission.body);
+    const mobileListing = mobileSubmission.json().listing;
+    assert.equal(mobileListing.status, "pending");
+    assert.equal(
+      (await request("GET", `/api/listings/${mobileListing.id}`)).statusCode,
+      404,
+    );
+    const adminNotifications = (
+      await request("GET", "/api/me/notifications", undefined, admin)
+    ).json().items;
+    assert.ok(
+      adminNotifications.some(
+        (notice: { title: string; path: string }) =>
+          notice.title === "Listing awaiting review" &&
+          notice.path === `/cars/${mobileListing.id}`,
+      ),
+    );
+    const mobileEdit = await request(
+      "PATCH",
+      `/api/listings/${mobileListing.id}`,
+      b,
+      seller.token,
+    );
+    assert.equal(mobileEdit.statusCode, 200, mobileEdit.body);
+    const mobileApproval = await request(
+      "PATCH",
+      `/api/admin/listings/${mobileListing.id}`,
+      { status: "published" },
+      admin,
+    );
+    assert.equal(mobileApproval.statusCode, 200, mobileApproval.body);
+    assert.equal(
+      (await request("GET", `/api/listings/${mobileListing.id}`)).statusCode,
+      200,
+    );
+    const mobileCleanup = await request(
+      "DELETE",
+      `/api/listings/${mobileListing.id}`,
+      undefined,
+      seller.token,
+    );
+    assert.equal(mobileCleanup.statusCode, 200, mobileCleanup.body);
+
     assert.equal(
       (
         await request(

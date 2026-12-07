@@ -1037,9 +1037,10 @@ export function Legal() {
       <Eyebrow>CLARITY MATTERS</Eyebrow>
       <h1>Privacy & marketplace terms.</h1>
       <p>
-        Effective {new Date().getFullYear()}. These operational terms describe
-        the current platform. The business operator must add its legal entity,
-        contact details and applicable policies before public launch.
+        AutoCars is operated by AUTOCARSZA (PTY) LTD, company registration
+        number 2025/554478/07. Read the{" "}
+        <a href={`https://${brand.domain}/privacy/`}>AutoCars Privacy Policy</a>
+        {" "}for more about how we handle personal information.
       </p>
       <h2>Your information</h2>
       <p>
@@ -1063,8 +1064,8 @@ export function Legal() {
         Deleting an account removes its profile photo, listings, uploads,
         sessions, favourites and saved searches. Enquiries you sent to other
         sellers remain with those sellers but are detached from your account;
-        request removal from the operator if needed. Operational backups have
-        their own retention schedule, which the operator must publish.
+        request removal from the operator if needed. The privacy policy explains
+        what may remain in operational backups.
       </p>
       <h2>Buying & selling</h2>
       <p>
@@ -1082,12 +1083,8 @@ export function Legal() {
       </p>
       <h2>Contact & legal details</h2>
       <p>
-        {brand.supportEmail
-          ? `Contact: ${brand.supportEmail}`
-          : "Operator contact details have not yet been configured."}{" "}
-        Before release, the operator must complete its legal entity details,
-        privacy contact, retention policy, complaints procedure, and applicable
-        South African legal documents.
+        For privacy questions or requests, email{" "}
+        <a href="mailto:admin@autocars.co.za">admin@autocars.co.za</a>.
       </p>
     </div>
   );

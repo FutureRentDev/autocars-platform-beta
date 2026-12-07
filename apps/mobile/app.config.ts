@@ -69,9 +69,13 @@ export default function appConfig({ projectRoot }: { projectRoot: string }) {
         infoPlist: {
           ITSAppUsesNonExemptEncryption: false,
           NSPhotoLibraryUsageDescription:
-            "Choose photos for your vehicle listing.",
-          NSLocalNetworkUsageDescription:
-            "Connect to your AutoCars server on the same Wi-Fi while testing.",
+            "Choose photos for your vehicle listing or profile.",
+          ...(profile === "production"
+            ? {}
+            : {
+                NSLocalNetworkUsageDescription:
+                  "Connect to your AutoCars server on the same Wi-Fi while testing.",
+              }),
         },
       },
       android: {
@@ -98,7 +102,8 @@ export default function appConfig({ projectRoot }: { projectRoot: string }) {
         [
           "expo-image-picker",
           {
-            photosPermission: "Choose photos for your vehicle listing.",
+            photosPermission:
+              "Choose photos for your vehicle listing or profile.",
             cameraPermission: false,
             microphonePermission: false,
           },

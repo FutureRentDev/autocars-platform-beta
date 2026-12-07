@@ -4,13 +4,36 @@ import * as SecureStore from "expo-secure-store";
 import { brand, notificationRoute, type ApiClient } from "@autocars/core";
 const openedResponses = new Set<string>();
 const key = `${brand.slug}.pushSubscription`;
+const preferenceKey = `${brand.slug}.pushPreference`;
 export const nativePushAvailable =
-  Constants.executionEnvironment !== "storeClient";
-export async function enableNativePush(api: ApiClient) {
-  if (!nativePushAvailable)
-    throw new Error(
-      "Remote push notifications need your own development or production build. Expo Go can still test the other app features.",
-    );
+  Constants.executionEnvironment !== "storeClient" && Platform.OS !== "web";
+
+let pushOperation = Promise.resolve();
+let registeredSession: string | null = null;
+function queuePushOperation<T>(operation: () => Promise<T>) {
+  const result = pushOperation.then(operation);
+  pushOperation = result.then(
+    () => {},
+    () => {},
+  );
+  return result;
+}
+
+async function nativePushPermission(prompt: boolean) {
+  const notifications = await import("expo-notifications");
+  if (Platform.OS === "android")
+    await notifications.setNotificationChannelAsync("marketplace", {
+      name: "Marketplace updates",
+      importance: notifications.AndroidImportance.HIGH,
+    });
+  const permission = await notifications.getPermissionsAsync();
+  if (permission.granted || !prompt || !permission.canAskAgain)
+    return permission.granted;
+  return (await notifications.requestPermissionsAsync()).granted;
+}
+
+async function registerNativePush(api: ApiClient) {
+  const session = api.token;
   const projectId =
     Constants.easConfig?.projectId ||
     Constants.expoConfig?.extra?.eas?.projectId;
@@ -19,16 +42,6 @@ export async function enableNativePush(api: ApiClient) {
       "Link this build to your Expo project before enabling push notifications.",
     );
   const notifications = await import("expo-notifications");
-  if (Platform.OS === "android")
-    await notifications.setNotificationChannelAsync("marketplace", {
-      name: "Marketplace updates",
-      importance: notifications.AndroidImportance.HIGH,
-    });
-  const permission = await notifications.requestPermissionsAsync();
-  if (permission.status !== "granted")
-    throw new Error(
-      "Notifications are not permitted. Enable them in your device settings.",
-    );
   let token: string;
   try {
     token = (await notifications.getExpoPushTokenAsync({ projectId })).data;
@@ -43,14 +56,44 @@ export async function enableNativePush(api: ApiClient) {
       );
     throw error;
   }
+  if (!session || api.token !== session) return;
   const r = await api.post("/me/push", { platform: "expo", token });
   await SecureStore.setItemAsync(key, r.id);
+  registeredSession = session;
   return r.id;
 }
-export async function disableNativePush(api: ApiClient) {
-  const id = await SecureStore.getItemAsync(key);
-  if (id) await api.delete(`/me/push/${id}`);
-  await SecureStore.deleteItemAsync(key);
+export function syncNativePush(api: ApiClient) {
+  return queuePushOperation(async () => {
+    if (!nativePushAvailable) return;
+    const preference = await SecureStore.getItemAsync(preferenceKey);
+    if (preference === "disabled") return;
+    const permission = await nativePushPermission(preference === null);
+    if (preference === null)
+      await SecureStore.setItemAsync(preferenceKey, "asked");
+    if (permission && api.token && api.token !== registeredSession)
+      await registerNativePush(api);
+  });
+}
+
+export function enableNativePush(api: ApiClient) {
+  return queuePushOperation(async () => {
+    if (!nativePushAvailable)
+      throw new Error("Push notifications are unavailable on this device.");
+    if (!(await nativePushPermission(true)))
+      throw new Error("Allow notifications in your device settings.");
+    await registerNativePush(api);
+    await SecureStore.setItemAsync(preferenceKey, "asked");
+  });
+}
+
+export function disableNativePush(api: ApiClient, remember = true) {
+  return queuePushOperation(async () => {
+    const id = await SecureStore.getItemAsync(key);
+    if (id) await api.delete(`/me/push/${id}`);
+    await SecureStore.deleteItemAsync(key);
+    registeredSession = null;
+    if (remember) await SecureStore.setItemAsync(preferenceKey, "disabled");
+  });
 }
 export async function listenForNotifications(onOpen: (path: string) => void) {
   if (!nativePushAvailable) return () => {};

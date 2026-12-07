@@ -3,6 +3,7 @@ import {
   disableNativePush,
   listenForNotifications,
   nativePushAvailable,
+  syncNativePush,
 } from "./src/push";
 import React, { useEffect, useRef, useState, type ReactNode } from "react";
 import {
@@ -23,6 +24,7 @@ import {
   View,
   KeyboardAvoidingView,
   Keyboard,
+  useWindowDimensions,
 } from "react-native";
 import { SafeAreaProvider, SafeAreaView } from "react-native-safe-area-context";
 import { StatusBar } from "expo-status-bar";
@@ -42,7 +44,6 @@ import {
   brand,
   bodyTypes,
   canSell,
-  requiresAdFee,
   fuels,
   provinces,
   money,
@@ -303,7 +304,10 @@ function CarCard({
   return (
     <View style={s.card}>
       <Pressable accessibilityRole="button" onPress={() => openCar(car)}>
-        <Image source={{ uri: api.image(car.images[0]) }} style={s.cardImage} />
+        <Image
+          source={{ uri: api.image(car.images[0]) }}
+          style={[s.vehicleImage, s.cardImage]}
+        />
         {car.featured && <Text style={s.featured}>FEATURED</Text>}
         {car.greatValue && (
           <Text style={[s.featured, car.featured && { top: 33 }]}>
@@ -362,6 +366,7 @@ export default function App() {
   );
 }
 function AutoCars() {
+  const { height: windowHeight } = useWindowDimensions();
   const [tab, setTab] = useState<Tab>("Explore"),
     [user, setUser] = useState<User | null>(null),
     [ready, setReady] = useState(false),
@@ -414,11 +419,6 @@ function AutoCars() {
     [bizConsent, setBizConsent] = useState(false),
     [bizApp, setBizApp] = useState<BusinessApplication | null>(null),
     [bizFormOpen, setBizFormOpen] = useState(false),
-    [payCard, setPayCard] = useState(""),
-    [payMsg, setPayMsg] = useState(""),
-    [renewTarget, setRenewTarget] = useState<Listing | null>(null),
-    [renewCard, setRenewCard] = useState(""),
-    [renewMsg, setRenewMsg] = useState(""),
     [enquiries, setEnquiries] = useState<Enquiry[]>([]),
     [chat, setChat] = useState<{
       id: string;
@@ -503,7 +503,6 @@ function AutoCars() {
     setCompareOpen(false);
     setLegalOpen(false);
     setDeleteOpen(false);
-    setRenewTarget(null);
     void (async () => {
       if (target.kind === "home") return goHome();
       if (target.kind === "chat") {
@@ -833,6 +832,8 @@ function AutoCars() {
   };
   useEffect(() => {
     if (!ready) return;
+    if (AppState.currentState === "active")
+      void syncNativePush(api).catch(() => {});
     const client = new LiveClient(
       base,
       () => api.token,
@@ -843,8 +844,10 @@ function AutoCars() {
     client.start();
     liveRef.current = client;
     const sub = AppState.addEventListener("change", (state) => {
-      if (state === "active") client.reconnect();
-      else client.stop();
+      if (state === "active") {
+        client.reconnect();
+        void syncNativePush(api).catch(() => {});
+      } else client.stop();
     });
     return () => {
       sub.remove();
@@ -914,7 +917,7 @@ function AutoCars() {
   }
   async function logout() {
     try {
-      await disableNativePush(api);
+      await disableNativePush(api, false);
       await api.post("/auth/logout");
     } catch (e) {
       report(e);
@@ -998,12 +1001,6 @@ function AutoCars() {
   async function choosePhotos() {
     setUploading(true);
     try {
-      const permission =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted)
-        throw new Error(
-          "Photo access is needed to select listing photos. You can allow it in Settings.",
-        );
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         allowsMultipleSelection: true,
@@ -1070,27 +1067,19 @@ function AutoCars() {
     }
     setStep(step + 1);
   }
-  const needsAdFee = requiresAdFee(user) && !editId,
-    lastStep = needsAdFee ? 3 : 2;
+  const lastStep = 2;
   async function submitListing() {
     setBusy(true);
-    setPayMsg("");
     try {
       if (!consent)
         throw new Error(
           "Please confirm that you have the right to advertise this vehicle.",
-        );
-      let paymentRef: string | undefined;
-      if (needsAdFee)
-        throw new Error(
-          "Paid private advertisements require native store billing, which must be configured before this build can accept purchases.",
         );
       const b = {
         ...form,
         year: Number(form.year),
         price: Number(form.price),
         mileage: Number(form.mileage),
-        ...(paymentRef ? { paymentRef } : {}),
       };
       if (editId) await api.patch(`/listings/${editId}`, b);
       else await api.post("/listings", b);
@@ -1100,8 +1089,8 @@ function AutoCars() {
       setConsent(false);
       await refreshAccount();
       notify(
-        "A new chapter is on its way",
-        "Your listing has been submitted for review.",
+        "Listing submitted",
+        "AutoCars will review your listing before it appears publicly.",
       );
       setTab("Account");
       setShowMine(true);
@@ -1110,12 +1099,6 @@ function AutoCars() {
     } finally {
       setBusy(false);
     }
-  }
-  async function renewAd() {
-    notify(
-      "Purchases unavailable",
-      "Native advertisement purchases must be configured with store billing before release.",
-    );
   }
   async function sendEnquiry() {
     setBusy(true);
@@ -1482,19 +1465,16 @@ function AutoCars() {
               ) : (
                 <>
                   <View style={s.stepRow}>
-                    {[
-                      "Essentials",
-                      "Photos & story",
-                      "Your details",
-                      ...(needsAdFee ? ["Advertisement"] : []),
-                    ].map((x, i) => (
-                      <Text
-                        key={x}
-                        style={[s.step, i === step && s.stepActive]}
-                      >
-                        {i + 1}. {x}
-                      </Text>
-                    ))}
+                    {["Essentials", "Photos & story", "Your details"].map(
+                      (x, i) => (
+                        <Text
+                          key={x}
+                          style={[s.step, i === step && s.stepActive]}
+                        >
+                          {i + 1}. {x}
+                        </Text>
+                      ),
+                    )}
                   </View>
                   {step === 0 ? (
                     <>
@@ -1571,11 +1551,7 @@ function AutoCars() {
                           <View key={img} style={s.uploadPhoto}>
                             <Image
                               source={{ uri: api.image(img) }}
-                              style={{
-                                width: "100%",
-                                height: 100,
-                                borderRadius: 5,
-                              }}
+                              style={[s.vehicleImage, s.uploadImage]}
                             />
                             <Pressable
                               accessibilityLabel="Remove photo"
@@ -1610,22 +1586,6 @@ function AutoCars() {
                         multiline
                         placeholder="Condition, service history, features…"
                       />
-                    </>
-                  ) : step === 3 ? (
-                    <>
-                      <Text style={s.subtitle}>Your advertisement.</Text>
-                      <Text style={s.muted}>
-                        Private sellers pay a one-off {money(brand.adFee)} to
-                        advertise for {brand.adDays} days. Dealerships advertise
-                        under agreed commercial terms instead.
-                      </Text>
-                      <Text style={s.disclaimer}>
-                        Native advertisement purchases must be configured with
-                        store billing before release. This build does not
-                        collect card details or simulate successful payments.
-                        You can browse, enquire and manage advertisements
-                        already on your account.
-                      </Text>
                     </>
                   ) : (
                     <>
@@ -1676,17 +1636,13 @@ function AutoCars() {
                     </>
                   )}
                   <Button
-                    disabled={
-                      busy || uploading || (needsAdFee && step === lastStep)
-                    }
+                    disabled={busy || uploading}
                     onPress={step < lastStep ? nextStep : submitListing}
                   >
                     {busy
                       ? "Submitting…"
                       : step === lastStep
-                        ? needsAdFee
-                          ? "Purchases unavailable in this build"
-                          : "Submit for review ↗"
+                        ? "Submit for review ↗"
                         : "Continue →"}
                   </Button>
                   {step > 0 && (
@@ -1888,7 +1844,10 @@ function AutoCars() {
                           </Text>
                         </Pressable>
                         <Text style={s.small}>
-                          {money(l.price)} · {l.status.toUpperCase()}
+                          {money(l.price)} ·{" "}
+                          {l.status === "pending"
+                            ? "Pending review"
+                            : l.status.toUpperCase()}
                         </Text>
                         {l.paidUntil && (
                           <Text
@@ -1914,17 +1873,6 @@ function AutoCars() {
                           </Text>
                         )}
                         <View style={[s.row, { gap: 22, marginTop: 18 }]}>
-                          {l.paidUntil && (
-                            <Pressable
-                              onPress={() => {
-                                setRenewTarget(l);
-                                setRenewCard("");
-                                setRenewMsg("");
-                              }}
-                            >
-                              <Text style={s.link}>Renew ad</Text>
-                            </Pressable>
-                          )}
                           <Pressable
                             onPress={() => {
                               setEditId(l.id);
@@ -2132,7 +2080,7 @@ function AutoCars() {
                     <Text style={s.muted}>
                       {nativePushAvailable
                         ? "Get listing reviews, buyer enquiries and business updates when the app is closed."
-                        : "Remote push is available in your own signed app build. Expo Go can still receive live updates while open."}
+                        : "Listing, enquiry and business updates appear here."}
                     </Text>
                     {nativePushAvailable && (
                       <>
@@ -2154,22 +2102,6 @@ function AutoCars() {
                           }}
                         >
                           Enable push notifications
-                        </Button>
-                        <Button
-                          outline
-                          onPress={async () => {
-                            try {
-                              await api.post("/me/push/test");
-                              notify(
-                                "Test queued",
-                                "Check your device notifications.",
-                              );
-                            } catch (e) {
-                              report(e);
-                            }
-                          }}
-                        >
-                          Send test notification
                         </Button>
                         <Button
                           outline
@@ -2539,34 +2471,6 @@ function AutoCars() {
         </SafeAreaView>
       </Modal>
       <Modal
-        visible={!!renewTarget}
-        animationType="slide"
-        presentationStyle="pageSheet"
-        onRequestClose={() => setRenewTarget(null)}
-      >
-        <SafeAreaView style={s.screen}>
-          {modalHeader("Renew advertisement", () => setRenewTarget(null))}
-          <ScrollView contentContainerStyle={s.content}>
-            <Text style={s.subtitle}>
-              {renewTarget?.year} {renewTarget?.make} {renewTarget?.model}
-            </Text>
-            <Text style={s.muted}>
-              {money(brand.adFee)} for another {brand.adDays} days.
-            </Text>
-            <Text style={s.muted}>
-              Native advertisement renewal requires store billing to be
-              configured for this build.
-            </Text>
-            <Button disabled={true} onPress={renewAd}>
-              {busy ? "Paying…" : `Pay ${money(brand.adFee)} ↗`}
-            </Button>
-            <Button outline onPress={() => setRenewTarget(null)}>
-              Cancel
-            </Button>
-          </ScrollView>
-        </SafeAreaView>
-      </Modal>
-      <Modal
         visible={!!detail}
         animationType="slide"
         onRequestClose={() => setDetail(null)}
@@ -2579,7 +2483,11 @@ function AutoCars() {
                 source={{
                   uri: api.image(detail.images[photo] || detail.images[0]),
                 }}
-                style={s.detailImage}
+                style={[
+                  s.vehicleImage,
+                  s.detailImage,
+                  { maxHeight: Math.min(500, windowHeight * 0.56) },
+                ]}
               />
               <View
                 style={[
@@ -2811,7 +2719,7 @@ function AutoCars() {
               <ScrollView style={{ width: 270 }} key={c.id}>
                 <Image
                   source={{ uri: api.image(c.images[0]) }}
-                  style={{ width: 270, height: 180, borderRadius: 7 }}
+                  style={[s.vehicleImage, s.compareImage]}
                 />
                 <Text style={[s.subtitle, { marginTop: 20 }]}>
                   {c.year} {c.make} {c.model}
@@ -2880,9 +2788,18 @@ function AutoCars() {
             </Text>
             <Text style={s.subtitle}>Operator information</Text>
             <Text style={s.muted}>
-              {brand.supportEmail ||
-                "Operator contact and legal details must be configured before public release."}
+              AUTOCARSZA (PTY) LTD · Company registration 2025/554478/07
             </Text>
+            <Button
+              outline
+              onPress={() =>
+                void Linking.openURL(`https://${brand.domain}/privacy/`).catch(
+                  report,
+                )
+              }
+            >
+              Read the privacy policy
+            </Button>
           </ScrollView>
         </SafeAreaView>
       </Modal>
@@ -3247,6 +3164,9 @@ const s = StyleSheet.create({
   },
   categoryText: { fontSize: 11, fontWeight: "600", color: "#f2f2f0" },
   card: {
+    alignSelf: "center",
+    width: "100%",
+    maxWidth: 640,
     borderRadius: 9,
     overflow: "hidden",
     borderWidth: 1,
@@ -3254,7 +3174,12 @@ const s = StyleSheet.create({
     backgroundColor: "#141414",
     marginBottom: 23,
   },
-  cardImage: { width: "100%", height: 210, backgroundColor: "#262626" },
+  vehicleImage: {
+    width: "100%",
+    resizeMode: "contain",
+    backgroundColor: "#141414",
+  },
+  cardImage: { aspectRatio: 8 / 5, maxHeight: 320 },
   cardContent: { padding: 20 },
   heart: {
     position: "absolute",
@@ -3387,7 +3312,8 @@ const s = StyleSheet.create({
     gap: 10,
     marginVertical: 20,
   },
-  uploadPhoto: { width: "30%", position: "relative" },
+  uploadPhoto: { width: "30%", maxWidth: 160, position: "relative" },
+  uploadImage: { aspectRatio: 4 / 3, maxHeight: 115, borderRadius: 5 },
   removePhoto: {
     position: "absolute",
     top: 4,
@@ -3408,8 +3334,13 @@ const s = StyleSheet.create({
     alignItems: "center",
     justifyContent: "center",
   },
-  detailImage: { height: 280, width: "100%", backgroundColor: "#262626" },
+  detailImage: {
+    alignSelf: "center",
+    maxWidth: 880,
+    aspectRatio: 4 / 3,
+  },
   divider: { height: 1, backgroundColor: "#e6e6df", marginVertical: 27 },
+  compareImage: { height: 180, borderRadius: 7 },
   compareRow: {
     borderBottomWidth: 1,
     borderColor: "#2a2a2a",

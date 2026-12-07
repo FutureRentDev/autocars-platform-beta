@@ -75,12 +75,6 @@ export function ProfilePanel({
         onChange(result.user);
         return;
       }
-      const permission =
-        await ImagePicker.requestMediaLibraryPermissionsAsync();
-      if (!permission.granted)
-        throw new Error(
-          "Allow photo access in Settings to choose your profile picture.",
-        );
       const result = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ["images"],
         allowsEditing: true,

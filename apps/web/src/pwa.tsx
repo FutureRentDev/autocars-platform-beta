@@ -184,38 +184,20 @@ export function NotificationsPanel() {
           {enabled ? "Reconnect notifications" : "Enable notifications"}
         </button>
         {enabled && (
-          <>
-            <button
-              className="button outline"
-              disabled={busy}
-              onClick={async () => {
-                try {
-                  await api.post("/me/push/test");
-                  notify(
-                    "Test notification queued. Delivery depends on your browser’s notification settings.",
-                  );
-                } catch (e) {
-                  notify((e as Error).message);
-                }
-              }}
-            >
-              Send test
-            </button>
-            <button
-              className="text-button"
-              onClick={async () => {
-                try {
-                  await disableWebPush();
-                  setEnabled(false);
-                  notify("Notifications disabled on this browser.");
-                } catch (e) {
-                  notify((e as Error).message);
-                }
-              }}
-            >
-              Disable
-            </button>
-          </>
+          <button
+            className="text-button"
+            onClick={async () => {
+              try {
+                await disableWebPush();
+                setEnabled(false);
+                notify("Notifications disabled on this browser.");
+              } catch (e) {
+                notify((e as Error).message);
+              }
+            }}
+          >
+            Disable
+          </button>
         )}
       </div>
       <div className="notification-list">

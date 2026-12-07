@@ -36,6 +36,9 @@ import {
 import { openDatabase } from "./db";
 import { hashPassword, verifyPassword, hashToken, newToken } from "./auth";
 const now = () => new Date().toISOString();
+const testPushTitle = "Notifications are connected";
+const testPushBody =
+  "You’ll receive updates about your listings, enquiries and business application.";
 const email = z
   .email()
   .max(254)
@@ -186,6 +189,15 @@ export async function buildApp(
   const all = (sql: string, ...args: any[]) =>
     db.prepare(sql).all(...args) as Row[];
   const run = (sql: string, ...args: any[]) => db.prepare(sql).run(...args);
+  if (production)
+    run(
+      `UPDATE push_jobs SET status='expired' WHERE status='pending'
+       AND notification_id IN (
+         SELECT id FROM notifications WHERE title=? AND body=? AND path='/account'
+       )`,
+      testPushTitle,
+      testPushBody,
+    );
   const audit = (
     actor: string,
     action: string,
@@ -264,6 +276,7 @@ export async function buildApp(
   });
   const mapListing = (r: Row): Listing => {
     const data = JSON.parse(r.data);
+    delete data.manualReview;
     return {
       ...data,
       id: r.id,
@@ -472,15 +485,30 @@ export async function buildApp(
     if (
       (route === "/api/listings" && req.method === "POST") ||
       (route === "/api/listings/:id" && req.method === "PATCH")
-    )
+    ) {
+      const listingId = params?.id || (req as any).createdListingId;
       notifications.notify(
         admins(),
         "Listing awaiting review",
         "A vehicle has been submitted for AutoCars review.",
-        params?.id || (req as any).createdListingId
-          ? `/cars/${encodeURIComponent(params?.id || (req as any).createdListingId)}`
+        listingId
+          ? `/cars/${encodeURIComponent(listingId)}`
           : "/workspace?tab=inventory",
       );
+      if (mailer && listingId && req.headers["x-client"] === "mobile") {
+        const reviewUrl = `${origins[0]}/cars/${encodeURIComponent(listingId)}`;
+        void mailer
+          .sendMail({
+            from: process.env.MAIL_FROM,
+            to: "admin@autocars.co.za",
+            subject: `${brand.name}: listing awaiting review`,
+            text: `A vehicle listing is ready for review. Sign in with an admin account to open it: ${reviewUrl}\n\nReview queue: ${origins[0]}/workspace?tab=inventory`,
+          })
+          .catch((error) =>
+            req.log.error(error, "Listing review email failed"),
+          );
+      }
+    }
     if (route === "/api/admin/listings/:id" && listing)
       notifications.notify(
         [listing.owner_id],
@@ -896,10 +924,7 @@ export async function buildApp(
     const u = requireUser(req);
     requireSeller(u);
     if (req.headers["x-client"] === "mobile")
-      fail(
-        409,
-        "Paid listing purchases are not enabled in this native build. Native store billing must be configured before release.",
-      );
+      fail(409, "Submit your vehicle for review in the app.");
     if (!paymentConfig)
       fail(
         503,
@@ -1103,10 +1128,12 @@ export async function buildApp(
     const u = requireUser(req);
     requireSeller(u);
     if (production && !u.verified)
-      fail(403, "Verify your email before publishing a vehicle.");
+      fail(403, "Verify your email before submitting a vehicle.");
     const b = listingSchema.parse(req.body);
     checkImages(b.images, u);
-    if (requiresAdFee(publicUser(u)))
+    const privateListing = requiresAdFee(publicUser(u));
+    const manualReview = privateListing && req.headers["x-client"] === "mobile";
+    if (privateListing && !manualReview)
       fail(
         402,
         "Private advertisements must be submitted through secure checkout.",
@@ -1118,7 +1145,11 @@ export async function buildApp(
       u.id,
       "pending",
       0,
-      JSON.stringify({ ...b, rejectionReason: "" }),
+      JSON.stringify({
+        ...b,
+        rejectionReason: "",
+        ...(manualReview ? { manualReview: true } : {}),
+      }),
       now(),
       now(),
     );
@@ -1144,6 +1175,7 @@ export async function buildApp(
       JSON.stringify({
         ...body,
         rejectionReason: "",
+        ...(old.manualReview ? { manualReview: true } : {}),
         ...(old.paidUntil ? { paidUntil: old.paidUntil } : {}),
         ...(old.paymentOrderId ? { paymentOrderId: old.paymentOrderId } : {}),
       }),
@@ -1640,8 +1672,14 @@ export async function buildApp(
   }));
   app.get("/api/me/notifications", async (req) => ({
     items: all(
-      "SELECT id,title,body,path,created_at AS createdAt,read_at AS readAt FROM notifications WHERE user_id=? ORDER BY created_at DESC LIMIT 100",
+      `SELECT id,title,body,path,created_at AS createdAt,read_at AS readAt
+       FROM notifications WHERE user_id=?
+       AND (? = 0 OR NOT (title=? AND body=? AND path='/account'))
+       ORDER BY created_at DESC LIMIT 100`,
       requireUser(req).id,
+      production ? 1 : 0,
+      testPushTitle,
+      testPushBody,
     ),
   }));
   app.post("/api/me/notifications/read", async (req) => {
@@ -1739,31 +1777,27 @@ export async function buildApp(
     );
     return { ok: true };
   });
-  app.post(
-    "/api/me/push/test",
-    { config: { rateLimit: { max: 3, timeWindow: "15 minutes" } } },
-    async (req) => {
-      const u = requireUser(req);
-      if (
-        !read(
-          "SELECT id FROM notification_subscriptions WHERE user_id=? LIMIT 1",
-          u.id,
+  if (!production)
+    app.post(
+      "/api/me/push/test",
+      { config: { rateLimit: { max: 3, timeWindow: "15 minutes" } } },
+      async (req) => {
+        const u = requireUser(req);
+        if (
+          !read(
+            "SELECT id FROM notification_subscriptions WHERE user_id=? LIMIT 1",
+            u.id,
+          )
         )
-      )
-        fail(
-          409,
-          "Enable push notifications on this device first. No devices are registered for your account.",
-        );
-      notifications.notify(
-        [u.id],
-        "Notifications are connected",
-        "You’ll receive updates about your listings, enquiries and business application.",
-        "/account",
-      );
-      live.publish({ users: [u.id] });
-      return { ok: true };
-    },
-  );
+          fail(
+            409,
+            "Enable push notifications on this device first. No devices are registered for your account.",
+          );
+        notifications.notify([u.id], testPushTitle, testPushBody, "/account");
+        live.publish({ users: [u.id] });
+        return { ok: true };
+      },
+    );
   app.get("/api/admin/payments", async (req) => {
     admin(req);
     return {
@@ -1943,6 +1977,7 @@ export async function buildApp(
     const listingData = JSON.parse(r.data);
     if (
       b.status === "published" &&
+      !listingData.manualReview &&
       requiresAdFee(
         publicUser(read("SELECT * FROM users WHERE id=?", r.owner_id)!),
       )

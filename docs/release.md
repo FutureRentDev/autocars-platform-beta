@@ -6,7 +6,7 @@ The source is implemented and buildable; these owner/environment tasks remain be
 
 - Complete the legal entity, operator contact/support address, privacy contact, records retention, complaints procedure, marketplace terms and applicable legal documents. The current privacy/terms screens describe actual software behaviour and explicitly identify missing operator details.
 - Confirm listing rules, review staffing and how buyers/sellers report abuse. This release has manual review and an audit log but no automated identity checks or dedicated user abuse-report queue.
-- Private advertisements retain R500 / 30 days. Configure and test the hosted Payfast integration for the website/PWA. Native paid-ad purchases remain blocked pending store billing implementation; do not submit them as release-complete. See docs/live-push-payments.md.
+- Configure and test the hosted Payfast integration for website/PWA private advertisements. The native app submits private listings for manual review without a checkout. Verify the admin review alert and SMTP delivery to admin@autocars.co.za. See docs/live-push-payments.md.
 - Populate verified real stock; correct and approve the legacy migration records before making them public. The existing production site and database have not been changed.
 
 ## Infrastructure
