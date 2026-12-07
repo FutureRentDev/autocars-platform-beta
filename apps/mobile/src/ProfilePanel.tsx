@@ -18,7 +18,10 @@ import Ionicons from "@expo/vector-icons/Ionicons";
 import {
   ApiClient,
   ApiError,
+  parseForm,
   profileDetails,
+  profileSchema,
+  userErrorMessage,
   provinces,
   type ProfileDetails,
   type User,
@@ -46,18 +49,21 @@ export function ProfilePanel({
   }, [user, editing]);
   useEffect(() => setPhotoFailed(false), [user.avatarUrl]);
   const fail = (error: unknown) => {
-    if (error instanceof ApiError) setErrors(error.fieldErrors);
-    notify(
-      "Please check your profile",
-      (error as Error).message || "Please try again.",
-    );
+    if (error instanceof ApiError && Object.keys(error.fieldErrors).length) {
+      setErrors(error.fieldErrors);
+      return;
+    }
+    notify("Profile update", userErrorMessage(error));
   };
   async function save() {
     Keyboard.dismiss();
     setBusy(true);
     setErrors({});
     try {
-      const result = await api.patch<{ user: User }>("/me/profile", draft);
+      const result = await api.patch<{ user: User }>(
+        "/me/profile",
+        parseForm(profileSchema, draft),
+      );
       onChange(result.user);
       setEditing(false);
       notify("Profile saved", "Your profile is updated across your devices.");
@@ -107,6 +113,7 @@ export function ProfilePanel({
         value={draft[key]}
         autoFocus={key === "name"}
         maxLength={key === "phone" ? 30 : 100}
+        placeholder={key === "phone" ? "0872650918" : undefined}
         onChangeText={(value) => {
           setDraft({ ...draft, [key]: value });
           setErrors({ ...errors, [key]: "" });

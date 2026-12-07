@@ -39,6 +39,19 @@ import * as ExpoLinking from "expo-linking";
 import {
   ApiClient,
   ApiError,
+  authForms,
+  businessSchema,
+  chatMessageSchema,
+  deleteAccountSchema,
+  enquirySchema,
+  filterSchema,
+  financeSchema,
+  validationFeedback,
+  listingFormSchema,
+  listingPhotosStep,
+  listingVehicleStep,
+  parseForm,
+  userErrorMessage,
   LiveClient,
   notificationRoute,
   brand,
@@ -150,6 +163,8 @@ function Field({
   numeric = false,
   secure = false,
   multiline = false,
+  error,
+  maxLength,
 }: {
   label: string;
   value: string;
@@ -158,12 +173,16 @@ function Field({
   numeric?: boolean;
   secure?: boolean;
   multiline?: boolean;
+  error?: string;
+  maxLength?: number;
 }) {
   return (
     <View style={s.field}>
       <Text style={s.label}>{label}</Text>
       <TextInput
         accessibilityLabel={label}
+        accessibilityHint={error}
+        maxLength={maxLength}
         style={[
           s.input,
           multiline && { minHeight: 120, textAlignVertical: "top" },
@@ -177,7 +196,9 @@ function Field({
             ? "decimal-pad"
             : label.toLowerCase().includes("email")
               ? "email-address"
-              : "default"
+              : label.toLowerCase().includes("phone")
+                ? "phone-pad"
+                : "default"
         }
         secureTextEntry={secure}
         autoCapitalize={
@@ -185,6 +206,11 @@ function Field({
         }
         multiline={multiline}
       />
+      {!!error && (
+        <Text accessibilityRole="alert" style={s.fieldError}>
+          {error}
+        </Text>
+      )}
     </View>
   );
 }
@@ -196,7 +222,7 @@ function Select({
 }: {
   label: string;
   value: string;
-  values: string[];
+  values: readonly string[];
   onChange: (v: string) => void;
 }) {
   const [open, setOpen] = useState(false);
@@ -288,6 +314,8 @@ function CheckBox({
 }
 function CarCard({
   car,
+  imageFit = "contain",
+  photoHeight,
   isSaved,
   isCompared,
   openCar,
@@ -295,6 +323,8 @@ function CarCard({
   toggleCompare,
 }: {
   car: Listing;
+  imageFit?: "cover" | "contain";
+  photoHeight: number;
   isSaved: boolean;
   isCompared: boolean;
   openCar: (car: Listing) => void;
@@ -303,10 +333,15 @@ function CarCard({
 }) {
   return (
     <View style={s.card}>
-      <Pressable accessibilityRole="button" onPress={() => openCar(car)}>
+      <Pressable
+        accessibilityRole="button"
+        onPress={() => openCar(car)}
+        style={[s.cardPhotoFrame, { height: photoHeight }]}
+      >
         <Image
           source={{ uri: api.image(car.images[0]) }}
-          style={[s.vehicleImage, s.cardImage]}
+          resizeMode={imageFit}
+          style={s.cardPhoto}
         />
         {car.featured && <Text style={s.featured}>FEATURED</Text>}
         {car.greatValue && (
@@ -358,6 +393,109 @@ function CarCard({
   );
 }
 
+function EnquiryForm({ listing, user }: { listing: Listing; user: User }) {
+  const [draft, setDraft] = useState({
+    name: user.name,
+    email: user.email,
+    phone: user.phone || "",
+    message: `Hi, I'm interested in your ${listing.year} ${listing.make} ${listing.model}. Is it still available?`,
+    consent: false,
+  });
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+  const [sending, setSending] = useState(false);
+  const [sent, setSent] = useState(false);
+  function update<K extends keyof typeof draft>(
+    key: K,
+    value: (typeof draft)[K],
+  ) {
+    setDraft((previous) => ({ ...previous, [key]: value }));
+    setErrors((previous) => ({ ...previous, [key]: "" }));
+    setMessage("");
+  }
+  async function send() {
+    if (sending) return;
+    setErrors({});
+    setMessage("");
+    try {
+      const payload = parseForm(enquirySchema, draft);
+      setSending(true);
+      Keyboard.dismiss();
+      await api.post(`/listings/${listing.id}/enquire`, payload);
+      setSent(true);
+    } catch (error) {
+      if (error instanceof ApiError && Object.keys(error.fieldErrors).length)
+        setErrors(error.fieldErrors);
+      else
+        setMessage(
+          userErrorMessage(
+            error,
+            "We couldn’t send your enquiry. Please try again.",
+          ),
+        );
+    } finally {
+      setSending(false);
+    }
+  }
+  if (sent)
+    return (
+      <View style={s.panel}>
+        <Text style={s.subtitle} accessibilityLiveRegion="polite">
+          Enquiry sent
+        </Text>
+        <Text style={s.muted}>
+          The seller can contact you using the details you shared.
+        </Text>
+      </View>
+    );
+  return (
+    <View style={s.panel}>
+      <Text style={s.subtitle}>Make the first move.</Text>
+      <Field
+        label="Your name"
+        value={draft.name}
+        onChange={(value) => update("name", value)}
+        error={errors.name}
+      />
+      <Field
+        label="Email"
+        value={draft.email}
+        onChange={(value) => update("email", value)}
+        error={errors.email}
+      />
+      <Field
+        label="Phone number"
+        placeholder="0872650918"
+        value={draft.phone}
+        onChange={(value) => update("phone", value)}
+        error={errors.phone}
+      />
+      <Field
+        label="Message"
+        value={draft.message}
+        onChange={(value) => update("message", value)}
+        error={errors.message}
+        maxLength={2000}
+        multiline
+      />
+      <CheckBox
+        value={draft.consent}
+        onChange={(value) => update("consent", value)}
+      >
+        Share my contact details with this seller for this enquiry.
+      </CheckBox>
+      {!!(errors.consent || message) && (
+        <Text accessibilityRole="alert" style={s.fieldError}>
+          {errors.consent || message}
+        </Text>
+      )}
+      <Button disabled={sending} onPress={send}>
+        {sending ? "Sending…" : "Send enquiry ↗"}
+      </Button>
+    </View>
+  );
+}
+
 export default function App() {
   return (
     <SafeAreaProvider>
@@ -366,7 +504,8 @@ export default function App() {
   );
 }
 function AutoCars() {
-  const { height: windowHeight } = useWindowDimensions();
+  const { width: windowWidth, height: windowHeight } = useWindowDimensions();
+  const cardPhotoHeight = Math.min(320, Math.round(windowWidth * 0.55));
   const [tab, setTab] = useState<Tab>("Explore"),
     [user, setUser] = useState<User | null>(null),
     [ready, setReady] = useState(false),
@@ -377,8 +516,12 @@ function AutoCars() {
     [filters, setFilters] = useState<Filters>({}),
     [query, setQuery] = useState(""),
     [filterOpen, setFilterOpen] = useState(false),
+    [filterDraft, setFilterDraft] = useState<Filters>({}),
+    [filterError, setFilterError] = useState(""),
     [busy, setBusy] = useState(false),
-    [error, setError] = useState(""),
+    [catalogueError, setCatalogueError] = useState(""),
+    [catalogueLoading, setCatalogueLoading] = useState(false),
+    [accountError, setAccountError] = useState(""),
     [detail, setDetail] = useState<Listing | null>(null),
     [photo, setPhoto] = useState(0),
     [saved, setSaved] = useState<Listing[]>([]),
@@ -407,9 +550,6 @@ function AutoCars() {
     [step, setStep] = useState(0),
     [uploading, setUploading] = useState(false),
     [enquireOpen, setEnquireOpen] = useState(false),
-    [phone, setPhone] = useState(""),
-    [message, setMessage] = useState(""),
-    [enquiryConsent, setEnquiryConsent] = useState(false),
     [showMine, setShowMine] = useState(false),
     [deleteOpen, setDeleteOpen] = useState(false),
     [accountType, setAccountType] = useState<"customer" | "business">(
@@ -431,6 +571,8 @@ function AutoCars() {
   const stateRef = useRef({ filters, page }),
     detailRef = useRef<Listing | null>(null),
     liveRef = useRef<LiveClient | null>(null);
+  const catalogueRequest = useRef(0);
+  const cataloguePending = useRef(false);
   stateRef.current = { filters, page };
   detailRef.current = detail;
   const notify = (
@@ -475,8 +617,8 @@ function AutoCars() {
         if (disposed) fn();
         else cleanup = fn;
       })
-      .catch((e) => {
-        if (!disposed) setError((e as Error).message);
+      .catch(() => {
+        // Notification setup is independent of the catalogue.
       });
     return () => {
       disposed = true;
@@ -588,26 +730,34 @@ function AutoCars() {
     contentScroll.current?.scrollTo({ y: 0, animated: true });
     void load({}, 1);
   }
-  const report = (e: unknown) => {
-    const m = (e as Error).message || "Please try again.";
-    setError(m);
-    notify(brand.name, m);
+  const report = (error: unknown) => {
+    notify(brand.name, userErrorMessage(error));
   };
   const unreadTotal =
     leads.reduce((n, l) => n + (l.unread || 0), 0) +
     enquiries.reduce((n, e) => n + (e.unread || 0), 0);
-  const financeNumber = (value: string) => {
-      const n = Number(value);
-      return value.trim() !== "" && Number.isFinite(n) ? Math.max(0, n) : null;
-    },
-    [fp, fd, fr, ft, fb] = [price, deposit, rate, term, balloon].map(
-      financeNumber,
-    ),
-    monthlyPayment =
-      fp !== null && fd !== null && fr !== null && ft !== null && fb !== null
-        ? payment(fp, fd, fr, ft, fb)
-        : null,
-    balloonPayment = fp !== null && fb !== null ? (fp * fb) / 100 : null;
+  const estimate = financeSchema.safeParse({
+    price,
+    deposit,
+    rate,
+    months: term,
+    balloon,
+  });
+  const financeErrors = estimate.success
+    ? {}
+    : validationFeedback(estimate.error).fieldErrors;
+  const monthlyPayment = estimate.success
+    ? payment(
+        estimate.data.price,
+        estimate.data.deposit,
+        estimate.data.rate,
+        estimate.data.months,
+        estimate.data.balloon,
+      )
+    : null;
+  const balloonPayment = estimate.success
+    ? (estimate.data.price * estimate.data.balloon) / 100
+    : null;
   async function openChat(id: string, title: string) {
     const navigation = ++notificationNavigation.current;
     setChat(null);
@@ -625,11 +775,13 @@ function AutoCars() {
     }
   }
   async function sendChat() {
-    const body = chatDraft.trim();
-    if (!chat || !body || busy) return;
+    if (!chat || !chatDraft.trim() || busy) return;
     setBusy(true);
     try {
-      await api.post(`/leads/${chat.id}/messages`, { body });
+      await api.post(
+        `/leads/${chat.id}/messages`,
+        parseForm(chatMessageSchema, { body: chatDraft }),
+      );
       followChat.current = true;
       forceChatLatest.current = true;
       setChatDraft("");
@@ -679,12 +831,6 @@ function AutoCars() {
     try {
       const r = await api.get("/auth/me");
       setUser(r.user);
-      if (!enquireOpen) {
-        setName(r.user.name);
-        setEmail(r.user.email);
-        setPhone(r.user.phone || "");
-      }
-
       setForm((p) => ({ ...p, sellerName: p.sellerName || r.user.name }));
       const [f, ss, ml, el, en] = await Promise.all([
         api.get("/me/favourites"),
@@ -714,31 +860,64 @@ function AutoCars() {
             message: b.application.message,
           });
       } else setBizApp(null);
+      setAccountError("");
     } catch (e) {
       if (e instanceof ApiError && e.status === 401) {
         api.token = null;
         clearAccount();
         await SecureStore.deleteItemAsync(tokenKey).catch(() => {});
-      } else setError((e as Error).message);
+      } else
+        setAccountError(
+          userErrorMessage(
+            e,
+            "We couldn’t load your account. Pull to refresh.",
+          ),
+        );
     }
   }
   async function load(f = filters, p = 1, silent = false) {
-    if (!silent) setBusy(true);
-    setError("");
+    if (silent && cataloguePending.current) return;
+    const request = ++catalogueRequest.current;
+    if (!silent) {
+      cataloguePending.current = true;
+      setCatalogueLoading(true);
+      setCatalogueError("");
+    }
     try {
-      const q = new URLSearchParams({ ...f, page: String(p) } as Record<
-        string,
-        string
-      >);
-      const r = await api.get(`/listings?${q}`);
+      const params = parseForm(filterSchema, { ...f, page: String(p) });
+      const search = new URLSearchParams(params as Record<string, string>);
+      const r = await api.get(`/listings?${search}`);
+      if (request !== catalogueRequest.current) return;
       setItems(r.items);
       setTotal(r.total);
       setPage(r.page);
       setPages(r.pages);
-    } catch (e) {
-      setError((e as Error).message);
+      setCatalogueError("");
+    } catch (error) {
+      if (!silent && request === catalogueRequest.current)
+        setCatalogueError(
+          userErrorMessage(
+            error,
+            "We couldn’t load the cars. Please try again.",
+          ),
+        );
     } finally {
-      if (!silent) setBusy(false);
+      if (!silent && request === catalogueRequest.current) {
+        cataloguePending.current = false;
+        setCatalogueLoading(false);
+      }
+    }
+  }
+  function applyFilters(candidate: Filters) {
+    try {
+      const valid = parseForm(filterSchema, candidate);
+      setFilters(valid);
+      setFilterError("");
+      setFilterOpen(false);
+      void load(valid);
+    } catch (error) {
+      if (filterOpen) setFilterError(userErrorMessage(error));
+      else report(error);
     }
   }
   async function deepLink(url: string) {
@@ -774,7 +953,13 @@ function AutoCars() {
         const url = await Linking.getInitialURL();
         if (url) await deepLink(url);
       } catch (e) {
-        setError((e as Error).message);
+        setAccountError(
+          userErrorMessage(
+            e,
+            "We couldn’t restore your session. Please sign in again.",
+          ),
+        );
+        if (!catalogueRequest.current) await load();
       } finally {
         setReady(true);
       }
@@ -793,9 +978,13 @@ function AutoCars() {
       if (detail)
         try {
           const r = await api.get(`/listings/${detail.id}`);
-          setDetail(r.listing);
+          if (detailRef.current?.id === detail.id) setDetail(r.listing);
         } catch (e) {
-          if (e instanceof ApiError && e.status === 404) {
+          if (
+            detailRef.current?.id === detail.id &&
+            e instanceof ApiError &&
+            e.status === 404
+          ) {
             setDetail(null);
             Alert.alert(
               "Listing unavailable",
@@ -856,10 +1045,10 @@ function AutoCars() {
   }, [ready, user?.id]);
   async function signIn() {
     setBusy(true);
-    setError("");
+    setAccountError("");
     try {
       if (authMode === "forgot") {
-        await api.post("/auth/forgot", { email });
+        await api.post("/auth/forgot", parseForm(authForms.forgot, { email }));
         notify(
           "Check your inbox",
           "If the account exists, a recovery link has been sent.",
@@ -867,42 +1056,31 @@ function AutoCars() {
         return;
       }
       if (authMode === "reset") {
-        await api.post("/auth/reset", { token: resetToken, password });
+        await api.post(
+          "/auth/reset",
+          parseForm(authForms.reset, { token: resetToken, password }),
+        );
         setAuthMode("login");
         setResetToken("");
         setPassword("");
         notify("Password changed", "Sign in with your new password.");
         return;
       }
-      if (authMode === "register" && !consent)
-        throw new Error(
-          "Please accept the privacy notice and marketplace terms.",
-        );
-      if (
-        authMode === "register" &&
-        accountType === "business" &&
-        (!bizConsent || !biz.businessName.trim())
-      )
-        throw new Error(
-          "Add your business name and confirm we may contact you about the application.",
-        );
-      const r = await api.request(`/auth/${authMode}`, {
-        method: "POST",
-        body: JSON.stringify({
-          name,
-          email,
-          password,
-          consent,
-          ...(authMode === "register"
-            ? {
-                accountType,
-                ...(accountType === "business"
-                  ? { business: { ...biz, contactConsent: bizConsent } }
-                  : {}),
-              }
-            : {}),
-        }),
-      });
+      const payload =
+        authMode === "register"
+          ? parseForm(authForms.register, {
+              name,
+              email,
+              password,
+              consent,
+              accountType,
+              business:
+                accountType === "business"
+                  ? { ...biz, contactConsent: bizConsent }
+                  : undefined,
+            })
+          : parseForm(authForms.login, { email, password });
+      const r = await api.post(`/auth/${authMode}`, payload);
       api.token = r.token;
       await SecureStore.setItemAsync(tokenKey, r.token);
       setPassword("");
@@ -910,7 +1088,12 @@ function AutoCars() {
       liveRef.current?.reconnect();
       if (!notificationPath) setTab("Saved");
     } catch (e) {
-      report(e);
+      setAccountError(
+        userErrorMessage(
+          e,
+          "We couldn’t complete your request. Please try again.",
+        ),
+      );
     } finally {
       setBusy(false);
     }
@@ -970,12 +1153,8 @@ function AutoCars() {
     setDetail(l);
     setPhoto(0);
     setEnquireOpen(false);
-    setMessage(
-      `Hi, I'm interested in your ${l.year} ${l.make} ${l.model}. Is it still available?`,
-    );
-    setEnquiryConsent(false);
   }
-  function update(k: string, v: any) {
+  function update<K extends keyof typeof form>(k: K, v: (typeof form)[K]) {
     setForm((p) => ({ ...p, [k]: v }));
   }
   function updateBiz(k: string, v: string) {
@@ -984,7 +1163,10 @@ function AutoCars() {
   async function submitBusiness() {
     setBusy(true);
     try {
-      await api.post("/me/business", { ...biz, contactConsent: bizConsent });
+      await api.post(
+        "/me/business",
+        parseForm(businessSchema, { ...biz, contactConsent: bizConsent }),
+      );
       setBizConsent(false);
       setBizFormOpen(false);
       await refreshAccount();
@@ -1034,53 +1216,23 @@ function AutoCars() {
     }
   }
   function nextStep() {
-    if (step === 0) {
-      const year = Number(form.year),
-        price = Number(form.price),
-        mileage = Number(form.mileage);
-      if (
-        !form.make.trim() ||
-        !form.model.trim() ||
-        !form.mileage.trim() ||
-        ![year, price, mileage].every(Number.isFinite) ||
-        year < 1900 ||
-        year > new Date().getFullYear() + 1 ||
-        price < 1000 ||
-        mileage < 0
-      ) {
-        notify(
-          "A few details are missing",
-          "Add a make, model, valid year, price of at least R 1,000, and mileage.",
-        );
-        return;
-      }
+    try {
+      if (step === 0) parseForm(listingVehicleStep, form);
+      if (step === 1) parseForm(listingPhotosStep, form);
+      setStep(step + 1);
+    } catch (error) {
+      report(error);
     }
-    if (
-      step === 1 &&
-      (form.images.length === 0 || form.description.trim().length < 30)
-    ) {
-      notify(
-        "Tell the full story",
-        "Add a photo and a description of at least 30 characters.",
-      );
-      return;
-    }
-    setStep(step + 1);
   }
   const lastStep = 2;
   async function submitListing() {
     setBusy(true);
     try {
       if (!consent)
-        throw new Error(
-          "Please confirm that you have the right to advertise this vehicle.",
+        throw new ApiError(
+          "Confirm that you have the right to advertise this vehicle.",
         );
-      const b = {
-        ...form,
-        year: Number(form.year),
-        price: Number(form.price),
-        mileage: Number(form.mileage),
-      };
+      const b = parseForm(listingFormSchema, form);
       if (editId) await api.patch(`/listings/${editId}`, b);
       else await api.post("/listings", b);
       setForm({ ...fresh, sellerName: user?.name || "" });
@@ -1094,27 +1246,6 @@ function AutoCars() {
       );
       setTab("Account");
       setShowMine(true);
-    } catch (e) {
-      report(e);
-    } finally {
-      setBusy(false);
-    }
-  }
-  async function sendEnquiry() {
-    setBusy(true);
-    try {
-      await api.post(`/listings/${detail?.id}/enquire`, {
-        name,
-        email,
-        phone,
-        message,
-        consent: enquiryConsent,
-      });
-      setEnquireOpen(false);
-      notify(
-        "You made the first move",
-        "Your enquiry is in the seller’s workspace. They can contact you using the details you shared.",
-      );
     } catch (e) {
       report(e);
     } finally {
@@ -1170,7 +1301,7 @@ function AutoCars() {
           keyboardShouldPersistTaps="handled"
           refreshControl={
             <RefreshControl
-              refreshing={busy && !uploading}
+              refreshing={catalogueLoading}
               onRefresh={() => {
                 load();
                 if (user) refreshAccount();
@@ -1208,25 +1339,26 @@ function AutoCars() {
                       value={query}
                       onChangeText={setQuery}
                       returnKeyType="search"
-                      onSubmitEditing={() => {
-                        const f = { ...filters, q: query };
-                        setFilters(f);
-                        load(f);
-                      }}
+                      maxLength={150}
+                      onSubmitEditing={() =>
+                        applyFilters({ ...filters, q: query })
+                      }
                     />
                     <Pressable
                       accessibilityLabel="Search"
                       style={s.searchButton}
-                      onPress={() => {
-                        const f = { ...filters, q: query };
-                        setFilters(f);
-                        load(f);
-                      }}
+                      onPress={() => applyFilters({ ...filters, q: query })}
                     >
                       <Ionicons name="search-outline" size={22} color="#111" />
                     </Pressable>
                   </View>
-                  <Pressable onPress={() => setFilterOpen(true)}>
+                  <Pressable
+                    onPress={() => {
+                      setFilterDraft(filters);
+                      setFilterError("");
+                      setFilterOpen(true);
+                    }}
+                  >
                     <Text style={[s.link, { marginTop: 17 }]}>
                       ☷ Refine your search{" "}
                       {Object.values(filters).filter(Boolean).length > 0
@@ -1280,7 +1412,10 @@ function AutoCars() {
                       onPress={async () => {
                         try {
                           await api.post("/me/searches", {
-                            name: query || filters.bodyType || "My car search",
+                            name:
+                              query.trim().slice(0, 100) ||
+                              filters.bodyType ||
+                              "My car search",
                             filters,
                           });
                           await refreshAccount();
@@ -1297,12 +1432,17 @@ function AutoCars() {
                     </Pressable>
                   )}
                 </View>
-                {error ? (
+                {!!catalogueError && (
                   <View style={s.error}>
-                    <Text style={{ color: "#f08a80" }}>{error}</Text>
-                    <Button onPress={() => load()}>Try again</Button>
+                    <Text accessibilityRole="alert" style={s.fieldError}>
+                      {catalogueError}
+                    </Text>
+                    <Button onPress={() => load(filters, page)}>
+                      Try again
+                    </Button>
                   </View>
-                ) : !items.length && !busy ? (
+                )}
+                {!items.length && !catalogueLoading && !catalogueError ? (
                   <Empty title="The road is open.">
                     Reviewed listings will appear here. Try fewer filters or be
                     the first to list your car.
@@ -1312,6 +1452,8 @@ function AutoCars() {
                     <CarCard
                       key={c.id}
                       car={c}
+                      imageFit="cover"
+                      photoHeight={cardPhotoHeight}
                       isSaved={saved.some((l) => l.id === c.id)}
                       isCompared={compare.some((l) => l.id === c.id)}
                       openCar={openCar}
@@ -1324,7 +1466,7 @@ function AutoCars() {
                   <View style={[s.row, { gap: 16, justifyContent: "center" }]}>
                     <Button
                       outline
-                      disabled={page <= 1 || busy}
+                      disabled={page <= 1 || catalogueLoading}
                       onPress={() => load(filters, page - 1)}
                     >
                       ←
@@ -1334,7 +1476,7 @@ function AutoCars() {
                     </Text>
                     <Button
                       outline
-                      disabled={page >= pages || busy}
+                      disabled={page >= pages || catalogueLoading}
                       onPress={() => load(filters, page + 1)}
                     >
                       →
@@ -1380,6 +1522,7 @@ function AutoCars() {
                       <CarCard
                         key={c.id}
                         car={c}
+                        photoHeight={cardPhotoHeight}
                         isSaved={saved.some((l) => l.id === c.id)}
                         isCompared={compare.some((l) => l.id === c.id)}
                         openCar={openCar}
@@ -1596,6 +1739,7 @@ function AutoCars() {
                       />
                       <Field
                         label="Phone number"
+                        placeholder="0872650918"
                         value={form.phone}
                         onChange={(v) => update("phone", v)}
                       />
@@ -1798,6 +1942,11 @@ function AutoCars() {
                         ? "A fresh start."
                         : "Good to see you."}
               </Text>
+              {!!accountError && (
+                <Text accessibilityRole="alert" style={s.fieldError}>
+                  {accountError}
+                </Text>
+              )}
               {user && authMode !== "reset" ? (
                 <>
                   <ProfilePanel
@@ -2388,72 +2537,76 @@ function AutoCars() {
           <ScrollView contentContainerStyle={s.content}>
             <Select
               label="Province"
-              value={filters.province || ""}
+              value={filterDraft.province || ""}
               values={["", ...provinces]}
-              onChange={(v) => setFilters({ ...filters, province: v })}
+              onChange={(v) => setFilterDraft({ ...filterDraft, province: v })}
             />
             <Select
               label="Body type"
-              value={filters.bodyType || ""}
+              value={filterDraft.bodyType || ""}
               values={["", ...bodyTypes]}
-              onChange={(v) => setFilters({ ...filters, bodyType: v })}
+              onChange={(v) => setFilterDraft({ ...filterDraft, bodyType: v })}
             />
             <Select
               label="Fuel"
-              value={filters.fuel || ""}
+              value={filterDraft.fuel || ""}
               values={["", ...fuels]}
-              onChange={(v) => setFilters({ ...filters, fuel: v })}
+              onChange={(v) => setFilterDraft({ ...filterDraft, fuel: v })}
             />
             <Select
               label="Transmission"
-              value={filters.transmission || ""}
+              value={filterDraft.transmission || ""}
               values={["", "Automatic", "Manual"]}
-              onChange={(v) => setFilters({ ...filters, transmission: v })}
+              onChange={(v) =>
+                setFilterDraft({ ...filterDraft, transmission: v })
+              }
             />
             <Field
               label="Minimum price (R)"
               numeric
-              value={filters.minPrice || ""}
-              onChange={(v) => setFilters({ ...filters, minPrice: v })}
+              value={filterDraft.minPrice || ""}
+              onChange={(v) => setFilterDraft({ ...filterDraft, minPrice: v })}
             />
             <Field
               label="Maximum price (R)"
               numeric
-              value={filters.maxPrice || ""}
-              onChange={(v) => setFilters({ ...filters, maxPrice: v })}
+              value={filterDraft.maxPrice || ""}
+              onChange={(v) => setFilterDraft({ ...filterDraft, maxPrice: v })}
             />
             <Field
               label="Year from"
               numeric
-              value={filters.minYear || ""}
-              onChange={(v) => setFilters({ ...filters, minYear: v })}
+              value={filterDraft.minYear || ""}
+              onChange={(v) => setFilterDraft({ ...filterDraft, minYear: v })}
             />
             <Field
               label="Maximum mileage"
               numeric
-              value={filters.maxMileage || ""}
-              onChange={(v) => setFilters({ ...filters, maxMileage: v })}
+              value={filterDraft.maxMileage || ""}
+              onChange={(v) =>
+                setFilterDraft({ ...filterDraft, maxMileage: v })
+              }
             />
             <Select
               label="Sort"
-              value={filters.sort || "newest"}
+              value={filterDraft.sort || "newest"}
               values={["newest", "price-asc", "price-desc", "mileage", "year"]}
-              onChange={(v) => setFilters({ ...filters, sort: v })}
+              onChange={(v) => setFilterDraft({ ...filterDraft, sort: v })}
             />
             <CheckBox
-              value={filters.greatValue === "true"}
+              value={filterDraft.greatValue === "true"}
               onChange={(v) =>
-                setFilters({ ...filters, greatValue: v ? "true" : "" })
+                setFilterDraft({ ...filterDraft, greatValue: v ? "true" : "" })
               }
             >
               Great value only
             </CheckBox>
-            <Button
-              onPress={() => {
-                setFilterOpen(false);
-                load({ ...filters, q: query });
-              }}
-            >
+            {!!filterError && (
+              <Text accessibilityRole="alert" style={s.fieldError}>
+                {filterError}
+              </Text>
+            )}
+            <Button onPress={() => applyFilters({ ...filterDraft, q: query })}>
               Show cars ↗
             </Button>
             <Button
@@ -2478,7 +2631,10 @@ function AutoCars() {
         <SafeAreaView style={s.screen}>
           {modalHeader("Your next chapter", () => setDetail(null))}
           {detail && (
-            <ScrollView contentContainerStyle={{ paddingBottom: 30 }}>
+            <ScrollView
+              keyboardShouldPersistTaps="handled"
+              contentContainerStyle={{ paddingBottom: 30 }}
+            >
               <Image
                 source={{
                   uri: api.image(detail.images[photo] || detail.images[0]),
@@ -2588,36 +2744,8 @@ function AutoCars() {
                 ) : (
                   <Text style={s.small}>This listing is {detail.status}.</Text>
                 )}
-                {enquireOpen && (
-                  <View style={s.panel}>
-                    <Text style={s.subtitle}>Make the first move.</Text>
-                    <Field label="Your name" value={name} onChange={setName} />
-                    <Field label="Email" value={email} onChange={setEmail} />
-                    <Field
-                      label="Phone number"
-                      value={phone}
-                      onChange={setPhone}
-                    />
-                    <Field
-                      label="Message"
-                      value={message}
-                      onChange={setMessage}
-                      multiline
-                    />
-                    <CheckBox
-                      value={enquiryConsent}
-                      onChange={setEnquiryConsent}
-                    >
-                      Share my contact details with this seller for this
-                      enquiry.
-                    </CheckBox>
-                    <Button
-                      disabled={busy || !enquiryConsent}
-                      onPress={sendEnquiry}
-                    >
-                      Send enquiry ↗
-                    </Button>
-                  </View>
+                {enquireOpen && user && (
+                  <EnquiryForm key={detail.id} listing={detail} user={user} />
                 )}
                 <Text style={s.disclaimer}>
                   View the car in person, verify ownership and service history,
@@ -2647,18 +2775,21 @@ function AutoCars() {
               numeric
               value={price}
               onChange={setPrice}
+              error={financeErrors.price}
             />
             <Field
               label="Deposit (R)"
               numeric
               value={deposit}
               onChange={setDeposit}
+              error={financeErrors.deposit}
             />
             <Field
               label="Annual interest rate (%)"
               numeric
               value={rate}
               onChange={setRate}
+              error={financeErrors.rate}
             />
             <Select
               label="Loan term (months)"
@@ -2688,11 +2819,10 @@ function AutoCars() {
               costs with your lender.
             </Text>
             <Button
-              disabled={monthlyPayment === null}
+              disabled={!estimate.success}
               onPress={() => {
-                const f = {
-                  maxPrice: String(Math.max(0, Math.round(fp ?? 0))),
-                };
+                if (!estimate.success) return;
+                const f = { maxPrice: String(Math.round(estimate.data.price)) };
                 setFilters(f);
                 setTab("Explore");
                 setFinanceOpen(false);
@@ -2831,7 +2961,9 @@ function AutoCars() {
                 try {
                   await api.request("/me", {
                     method: "DELETE",
-                    body: JSON.stringify({ password }),
+                    body: JSON.stringify(
+                      parseForm(deleteAccountSchema, { password }),
+                    ),
                   });
                   api.token = null;
                   await SecureStore.deleteItemAsync(tokenKey);
@@ -2898,7 +3030,7 @@ function AutoCars() {
                       if (Platform.OS !== "ios") openCar(r.listing);
                     }
                   } catch (e) {
-                    Alert.alert("Vehicle unavailable", (e as Error).message);
+                    Alert.alert("Vehicle unavailable", userErrorMessage(e));
                   }
                 }}
               >
@@ -3179,7 +3311,12 @@ const s = StyleSheet.create({
     resizeMode: "contain",
     backgroundColor: "#141414",
   },
-  cardImage: { aspectRatio: 8 / 5, maxHeight: 320 },
+  cardPhotoFrame: {
+    alignSelf: "stretch",
+    overflow: "hidden",
+    backgroundColor: "#141414",
+  },
+  cardPhoto: { width: "100%", height: "100%" },
   cardContent: { padding: 20 },
   heart: {
     position: "absolute",
@@ -3292,6 +3429,7 @@ const s = StyleSheet.create({
     marginVertical: 16,
   },
   error: { backgroundColor: "#2b1512", padding: 20, borderRadius: 6 },
+  fieldError: { color: "#f08a80", fontSize: 12, marginTop: 6 },
   stepRow: { flexDirection: "row", marginBottom: 27 },
   step: {
     flex: 1,

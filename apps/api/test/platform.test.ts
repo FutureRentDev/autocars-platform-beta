@@ -380,16 +380,37 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
         .items.length,
       1,
     );
+    const enquiryPayload = {
+      name: "Buyer",
+      email: "buyer@example.com",
+      phone: "0872650918",
+      message: "Can I view the car this weekend?",
+      consent: true,
+    };
+    const invalidEnquiry = await request(
+      "POST",
+      `/api/listings/${id}/enquire`,
+      { ...enquiryPayload, phone: "087265091" },
+      buyer.token,
+    );
+    assert.equal(invalidEnquiry.statusCode, 400);
+    assert.equal(
+      invalidEnquiry.json().fieldErrors.phone,
+      "Enter a valid phone number, for example 0872650918.",
+    );
+    assert.equal(
+      db.prepare("SELECT COUNT(*) AS n FROM leads WHERE listing_id=?").get(id)
+        ?.n,
+      0,
+    );
+    assert.equal(
+      (await request("GET", "/api/listings")).json().items[0].id,
+      id,
+    );
     const enquiry = await request(
       "POST",
       `/api/listings/${id}/enquire`,
-      {
-        name: "Buyer",
-        email: "buyer@example.com",
-        phone: "0821112222",
-        message: "Can I view the car this weekend?",
-        consent: true,
-      },
+      enquiryPayload,
       buyer.token,
     );
     assert.equal(enquiry.statusCode, 200, enquiry.body);

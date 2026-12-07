@@ -1,28 +1,8 @@
 import brand from "../../../config/brand.json";
+import { z } from "zod";
+import { validationFeedback } from "./validation";
 export { brand };
-export const provinces = [
-  "Gauteng",
-  "Western Cape",
-  "KwaZulu-Natal",
-  "Eastern Cape",
-  "Free State",
-  "Limpopo",
-  "Mpumalanga",
-  "North West",
-  "Northern Cape",
-];
-export const bodyTypes = [
-  "SUV",
-  "Hatchback",
-  "Sedan",
-  "Bakkie",
-  "Coupé",
-  "Convertible",
-  "MPV",
-  "Van",
-  "Wagon",
-];
-export const fuels = ["Petrol", "Diesel", "Hybrid", "Electric"];
+export * from "./validation";
 export type User = {
   id: string;
   name: string;
@@ -200,6 +180,20 @@ export class ApiError extends Error {
     this.name = "ApiError";
   }
 }
+export function parseForm<T>(schema: z.ZodType<T>, value: unknown): T {
+  const result = schema.safeParse(value);
+  if (result.success) return result.data;
+  const { message, fieldErrors } = validationFeedback(result.error);
+  throw new ApiError(message, 400, fieldErrors);
+}
+
+export function userErrorMessage(
+  error: unknown,
+  fallback = "Something went wrong. Please try again.",
+) {
+  return error instanceof ApiError && error.message ? error.message : fallback;
+}
+
 export class ApiClient {
   token: string | null = null;
   constructor(

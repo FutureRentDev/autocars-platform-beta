@@ -26,9 +26,17 @@ import { writeFileSync, readFileSync } from "node:fs";
 import { z } from "zod";
 import {
   brand,
-  bodyTypes,
-  fuels,
-  provinces,
+  authForms,
+  businessSchema,
+  chatMessageSchema,
+  deleteAccountSchema,
+  enquirySchema,
+  filterSchema,
+  listingSchema,
+  profileSchema,
+  searchNameSchema,
+  tokenSchema,
+  validationFeedback,
   requiresAdFee,
   type Listing,
   type Filters,
@@ -39,77 +47,6 @@ const now = () => new Date().toISOString();
 const testPushTitle = "Notifications are connected";
 const testPushBody =
   "You’ll receive updates about your listings, enquiries and business application.";
-const email = z
-  .email()
-  .max(254)
-  .transform((x) => x.toLowerCase().trim());
-const password = z.string().min(12, "Use at least 12 characters.").max(128);
-const listingSchema = z.object({
-  make: z.string().trim().min(1).max(60),
-  model: z.string().trim().min(1).max(80),
-  variant: z.string().trim().max(120).default(""),
-  year: z
-    .number()
-    .int()
-    .min(1900)
-    .max(new Date().getFullYear() + 1),
-  price: z.number().int().min(1000).max(100000000),
-  mileage: z.number().int().min(0).max(3000000),
-  bodyType: z.enum(bodyTypes as [string, ...string[]]),
-  fuel: z.enum(fuels as [string, ...string[]]),
-  transmission: z.enum(["Automatic", "Manual"]),
-  province: z.enum(provinces as [string, ...string[]]),
-  city: z.string().trim().min(2).max(100),
-  description: z.string().trim().min(30).max(6000),
-  images: z
-    .array(z.string().regex(/^\/uploads\/[a-f0-9-]+\.webp$/))
-    .min(1, "Add at least one photo.")
-    .max(12),
-  sellerName: z.string().trim().min(2).max(120),
-  phone: z
-    .string()
-    .regex(/^\+?[\d\s()-]{9,20}$/, "Enter a valid phone number."),
-  greatValue: z.boolean().default(false),
-});
-const businessSchema = z.object({
-  businessName: z.string().trim().min(2).max(150),
-  registrationNumber: z.string().trim().max(80).default(""),
-  contactName: z.string().trim().min(2).max(100),
-  phone: z.string().regex(/^\+?[\d\s()-]{9,20}$/),
-  province: z.enum(provinces as [string, ...string[]]),
-  city: z.string().trim().min(2).max(100),
-  website: z
-    .union([
-      z.literal(""),
-      z
-        .url()
-        .max(250)
-        .refine(
-          (v) => /^https?:\/\//.test(v),
-          "Use an HTTP(S) website address.",
-        ),
-    ])
-    .default(""),
-  message: z.string().trim().max(2000).default(""),
-  contactConsent: z.literal(true),
-});
-const filterSchema = z.object({
-  q: z.string().max(150).optional(),
-  make: z.string().max(60).optional(),
-  bodyType: z.string().max(60).optional(),
-  province: z.string().max(60).optional(),
-  fuel: z.string().max(30).optional(),
-  transmission: z.string().max(30).optional(),
-  minPrice: z.string().max(12).regex(/^\d*$/).optional(),
-  maxPrice: z.string().max(12).regex(/^\d*$/).optional(),
-  minYear: z.string().max(12).regex(/^\d*$/).optional(),
-  maxMileage: z.string().max(12).regex(/^\d*$/).optional(),
-  greatValue: z.enum(["true", "1"]).optional(),
-  sort: z
-    .enum(["newest", "price-asc", "price-desc", "mileage", "year"])
-    .optional(),
-  page: z.string().max(6).regex(/^\d+$/).optional(),
-});
 type Row = Record<string, any>;
 export async function buildApp(
   options: {
@@ -584,25 +521,37 @@ export async function buildApp(
   });
   app.setErrorHandler((err: any, req, reply) => {
     if (err instanceof z.ZodError)
+      return reply.code(400).send(validationFeedback(err));
+    if (
+      err.code === "FST_ERR_CTP_INVALID_JSON_BODY" ||
+      err.code === "FST_ERR_CTP_EMPTY_JSON_BODY" ||
+      (err.statusCode === 400 && err instanceof SyntaxError)
+    )
       return reply.code(400).send({
-        fieldErrors: Object.fromEntries(
-          err.issues.map((i: any) => [i.path.join("."), i.message]),
-        ),
-        message: err.issues
-          .map((i: any) => `${i.path.join(".")}: ${i.message}`)
-          .join("; "),
+        message: "We couldn’t read the information sent. Please try again.",
       });
     if (
       err.code === "SQLITE_CONSTRAINT_UNIQUE" ||
       err.message?.includes("UNIQUE constraint failed")
     )
       return reply.code(409).send({ message: "This record already exists." });
-    if (
-      err.statusCode >= 400 &&
-      err.statusCode < 600 &&
-      (err.statusCode < 500 || err.expose)
-    )
+    if (err.expose && err.statusCode >= 400 && err.statusCode < 600)
       return reply.code(err.statusCode).send({ message: err.message });
+    if (err.statusCode >= 400 && err.statusCode < 500) {
+      const messages: Record<number, string> = {
+        401: "Please sign in to continue.",
+        403: "You don’t have access to do that.",
+        404: "We couldn’t find what you requested.",
+        413: "The upload is too large. Choose a smaller file and try again.",
+        415: "Choose a supported file type and try again.",
+        429: "Too many requests. Please wait a moment and try again.",
+      };
+      return reply.code(err.statusCode).send({
+        message:
+          messages[err.statusCode] ||
+          "Check the information you entered and try again.",
+      });
+    }
     req.log.error(err);
     return reply
       .code(500)
@@ -636,20 +585,7 @@ export async function buildApp(
     "/api/auth/register",
     { config: { rateLimit: { max: 5, timeWindow: "15 minutes" } } },
     async (req, reply) => {
-      const b = z
-        .object({
-          name: z.string().trim().min(2).max(100),
-          email,
-          password,
-          consent: z.literal(true),
-          accountType: z.enum(["customer", "business"]).default("customer"),
-          business: businessSchema.optional(),
-        })
-        .refine((b) => b.accountType !== "business" || !!b.business, {
-          message: "Add your business contact details.",
-          path: ["business"],
-        })
-        .parse(req.body);
+      const b = authForms.register.parse(req.body);
       const id = randomUUID();
       const passwordHash = await hashPassword(b.password);
       db.exec("BEGIN");
@@ -698,9 +634,7 @@ export async function buildApp(
     "/api/auth/login",
     { config: { rateLimit: { max: 12, timeWindow: "15 minutes" } } },
     async (req, reply) => {
-      const b = z
-        .object({ email, password: z.string().max(128) })
-        .parse(req.body);
+      const b = authForms.login.parse(req.body);
       const u = read("SELECT * FROM users WHERE email=?", b.email);
       const valid = await verifyPassword(
         b.password,
@@ -723,7 +657,7 @@ export async function buildApp(
     "/api/auth/forgot",
     { config: { rateLimit: { max: 3, timeWindow: "15 minutes" } } },
     async (req) => {
-      const b = z.object({ email }).parse(req.body);
+      const b = authForms.forgot.parse(req.body);
       if (!mailer)
         fail(
           503,
@@ -744,9 +678,7 @@ export async function buildApp(
     },
   );
   app.post("/api/auth/verify", async (req) => {
-    const { token } = z
-      .object({ token: z.string().min(20).max(200) })
-      .parse(req.body);
+    const { token } = tokenSchema.parse(req.body);
     const t = read(
       "SELECT * FROM tokens WHERE hash=? AND kind=? AND expires_at>?",
       hashToken(token),
@@ -759,9 +691,7 @@ export async function buildApp(
     return { ok: true };
   });
   app.post("/api/auth/reset", async (req) => {
-    const b = z
-      .object({ token: z.string().min(20).max(200), password })
-      .parse(req.body);
+    const b = authForms.reset.parse(req.body);
     const t = read(
       "SELECT * FROM tokens WHERE hash=? AND kind=? AND expires_at>?",
       hashToken(b.token),
@@ -1256,7 +1186,7 @@ export async function buildApp(
     const u = requireUser(req);
     const b = z
       .object({
-        name: z.string().trim().min(1).max(100),
+        name: searchNameSchema,
         filters: filterSchema,
       })
       .parse(req.body);
@@ -1289,15 +1219,7 @@ export async function buildApp(
     { config: { rateLimit: { max: 6, timeWindow: "15 minutes" } } },
     async (req) => {
       const u = requireUser(req);
-      const b = z
-        .object({
-          name: z.string().trim().min(2).max(100),
-          email,
-          phone: z.string().regex(/^\+?[\d\s()-]{9,20}$/),
-          message: z.string().trim().min(10).max(2000),
-          consent: z.literal(true),
-        })
-        .parse(req.body);
+      const b = enquirySchema.parse(req.body);
       const l = read(
         "SELECT * FROM listings WHERE id=? AND status='published'",
         (req.params as any).id,
@@ -1440,9 +1362,7 @@ export async function buildApp(
   });
   app.post("/api/leads/:id/messages", async (req) => {
     const { u, lead } = leadAccess(req);
-    const b = z
-      .object({ body: z.string().trim().min(1).max(2000) })
-      .parse(req.body);
+    const b = chatMessageSchema.parse(req.body);
     const id = randomUUID();
     run(
       "INSERT INTO messages VALUES(?,?,?,?,?)",
@@ -2020,34 +1940,6 @@ export async function buildApp(
       ),
     };
   });
-  const profileSchema = z
-    .object({
-      name: z
-        .string()
-        .trim()
-        .min(2, "Enter at least 2 characters.")
-        .max(100)
-        .optional(),
-      phone: z
-        .string()
-        .trim()
-        .max(30)
-        .refine(
-          (s) =>
-            !s || (/^[+()\d\s-]+$/.test(s) && s.replace(/\D/g, "").length >= 7),
-          "Enter a valid phone number or leave it empty.",
-        )
-        .optional(),
-      city: z.string().trim().max(100).optional(),
-      province: z
-        .union([z.enum(provinces as [string, ...string[]]), z.literal("")])
-        .optional(),
-    })
-    .strict()
-    .refine(
-      (data) => Object.keys(data).length > 0,
-      "Enter your profile details.",
-    );
   app.patch("/api/me/profile", async (req) => {
     const u = requireUser(req);
     const data = profileSchema.parse(req.body);
@@ -2177,7 +2069,7 @@ export async function buildApp(
         400,
         "Administrator accounts must be removed by the server operator.",
       );
-    const b = z.object({ password: z.string().max(128) }).parse(req.body);
+    const b = deleteAccountSchema.parse(req.body);
     if (!(await verifyPassword(b.password, u.password)))
       fail(401, "Password is incorrect.");
     const photos = all("SELECT id FROM uploads WHERE owner_id=?", u.id);

@@ -27,6 +27,9 @@ import {
 } from "lucide-react";
 import {
   brand,
+  chatMessageSchema,
+  parseForm,
+  userErrorMessage,
   money,
   payment,
   type Listing,
@@ -622,12 +625,15 @@ export function ChatModal({
     if (!body || busy) return;
     setBusy(true);
     try {
-      await api.post(`/leads/${leadId}/messages`, { body });
+      await api.post(
+        `/leads/${leadId}/messages`,
+        parseForm(chatMessageSchema, { body }),
+      );
       followLatest.current = true;
       setDraft("");
       load();
     } catch (e) {
-      notify((e as Error).message);
+      notify(userErrorMessage(e));
     } finally {
       setBusy(false);
     }

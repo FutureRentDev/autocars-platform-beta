@@ -1,6 +1,14 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { Camera, Pencil } from "lucide-react";
-import { ApiError, profileDetails, provinces, type User } from "@autocars/core";
+import {
+  ApiError,
+  parseForm,
+  profileDetails,
+  profileSchema,
+  provinces,
+  userErrorMessage,
+  type User,
+} from "@autocars/core";
 import { api, useApp } from "./lib";
 
 export function ProfilePanel({ user }: { user: User }) {
@@ -41,15 +49,18 @@ export function ProfilePanel({ user }: { user: User }) {
   }, [user, editing]);
   useEffect(() => setPhotoFailed(false), [user.avatarUrl]);
   const fail = (error: unknown) => {
-    if (error instanceof ApiError) setErrors(error.fieldErrors);
-    notify((error as Error).message || "Please try again.");
+    if (error instanceof ApiError && Object.keys(error.fieldErrors).length) {
+      setErrors(error.fieldErrors);
+      return;
+    }
+    notify(userErrorMessage(error));
   };
   async function save(event: FormEvent) {
     event.preventDefault();
     setBusy(true);
     setErrors({});
     try {
-      await api.patch("/me/profile", draft);
+      await api.patch("/me/profile", parseForm(profileSchema, draft));
       await refresh();
       setEditing(false);
       notify("Profile saved across your devices.");
@@ -66,7 +77,7 @@ export function ProfilePanel({ user }: { user: User }) {
       if (remove) await api.delete("/me/avatar");
       else {
         if (file!.size > 8 * 1024 * 1024)
-          throw new Error("Choose a photo smaller than 8 MB.");
+          throw new ApiError("Choose a photo smaller than 8 MB.");
         const body = new FormData();
         body.append("file", file!);
         await api.request("/me/avatar", { method: "POST", body });
@@ -229,6 +240,7 @@ export function ProfilePanel({ user }: { user: User }) {
                 required={key === "name"}
                 minLength={key === "name" ? 2 : undefined}
                 maxLength={key === "phone" ? 30 : 100}
+                placeholder={key === "phone" ? "0872650918" : undefined}
                 type={key === "phone" ? "tel" : "text"}
                 autoComplete={
                   key === "name"

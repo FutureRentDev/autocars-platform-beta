@@ -1,7 +1,12 @@
 import Constants from "expo-constants";
 import { Platform } from "react-native";
 import * as SecureStore from "expo-secure-store";
-import { brand, notificationRoute, type ApiClient } from "@autocars/core";
+import {
+  ApiError,
+  brand,
+  notificationRoute,
+  type ApiClient,
+} from "@autocars/core";
 const openedResponses = new Set<string>();
 const key = `${brand.slug}.pushSubscription`;
 const preferenceKey = `${brand.slug}.pushPreference`;
@@ -38,7 +43,7 @@ async function registerNativePush(api: ApiClient) {
     Constants.easConfig?.projectId ||
     Constants.expoConfig?.extra?.eas?.projectId;
   if (!projectId)
-    throw new Error(
+    throw new ApiError(
       "Link this build to your Expo project before enabling push notifications.",
     );
   const notifications = await import("expo-notifications");
@@ -51,7 +56,7 @@ async function registerNativePush(api: ApiClient) {
       Platform.OS === "android" &&
       /firebase|messaging service|fcm/i.test(message)
     )
-      throw new Error(
+      throw new ApiError(
         `Android push could not register with Firebase. Configure google-services.json for ${brand.androidPackage}, upload the matching FCM v1 credential in EAS, then rebuild and reinstall the Android app. Reloading JavaScript cannot add Firebase to an existing build.`,
       );
     throw error;
@@ -78,9 +83,9 @@ export function syncNativePush(api: ApiClient) {
 export function enableNativePush(api: ApiClient) {
   return queuePushOperation(async () => {
     if (!nativePushAvailable)
-      throw new Error("Push notifications are unavailable on this device.");
+      throw new ApiError("Push notifications are unavailable on this device.");
     if (!(await nativePushPermission(true)))
-      throw new Error("Allow notifications in your device settings.");
+      throw new ApiError("Allow notifications in your device settings.");
     await registerNativePush(api);
     await SecureStore.setItemAsync(preferenceKey, "asked");
   });

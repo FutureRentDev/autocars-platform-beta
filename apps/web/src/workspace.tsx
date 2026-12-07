@@ -25,6 +25,15 @@ import {
   Building2,
 } from "lucide-react";
 import {
+  ApiError,
+  authForms,
+  businessSchema,
+  deleteAccountSchema,
+  listingFormSchema,
+  listingPhotosStep,
+  listingVehicleStep,
+  parseForm,
+  userErrorMessage,
   bodyTypes,
   fuels,
   provinces,
@@ -94,34 +103,32 @@ export function Account() {
     const b = Object.fromEntries(new FormData(e.currentTarget));
     try {
       if (mode === "forgot") {
-        await api.post("/auth/forgot", b);
+        await api.post("/auth/forgot", parseForm(authForms.forgot, b));
         notify("If an account exists, a recovery link is on its way.");
       } else if (mode === "reset") {
-        await api.post("/auth/reset", {
-          password: b.password,
-          token: params.get("reset"),
-        });
+        await api.post(
+          "/auth/reset",
+          parseForm(authForms.reset, {
+            password: b.password,
+            token: params.get("reset"),
+          }),
+        );
         notify("Password updated. Sign in with your new password.");
         setMode("login");
         setParams({});
       } else {
-        const payload: Record<string, unknown> = {
-          ...b,
-          consent: b.consent === "on",
-        };
-        if (mode === "register") {
-          payload.accountType = accountType;
-          if (accountType === "business") {
-            if (!bizConsent) {
-              setError(
-                "Please confirm that AutoCars may contact you about your business application.",
-              );
-              setBusy(false);
-              return;
-            }
-            payload.business = { ...biz, contactConsent: true };
-          }
-        }
+        const payload =
+          mode === "register"
+            ? parseForm(authForms.register, {
+                ...b,
+                consent: b.consent === "on",
+                accountType,
+                business:
+                  accountType === "business"
+                    ? { ...biz, contactConsent: bizConsent }
+                    : undefined,
+              })
+            : parseForm(authForms.login, b);
         await api.post(`/auth/${mode}`, payload);
         await refresh();
         const next = params.get("next");
@@ -130,7 +137,7 @@ export function Account() {
         );
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(userErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -218,7 +225,9 @@ export function Account() {
                 try {
                   await api.request("/me", {
                     method: "DELETE",
-                    body: JSON.stringify({ password }),
+                    body: JSON.stringify(
+                      parseForm(deleteAccountSchema, { password }),
+                    ),
                   });
                   await refresh();
                   notify("Your account has been deleted.");
@@ -234,7 +243,12 @@ export function Account() {
               </p>
               <label>
                 Confirm with your password
-                <input type="password" name="password" required />
+                <input
+                  type="password"
+                  name="password"
+                  required
+                  maxLength={128}
+                />
               </label>
               <button className="button danger-bg">
                 Permanently delete account
@@ -361,7 +375,8 @@ export function Account() {
                             "phone",
                             "city",
                           ].includes(x.key)}
-                          maxLength={150}
+                          maxLength={x.key === "website" ? 250 : 150}
+                          type={x.key === "phone" ? "tel" : "text"}
                           value={(biz as any)[x.key]}
                           placeholder={x.placeholder}
                           onChange={(e) =>
@@ -552,26 +567,6 @@ function SellContent() {
   function field(key: string, value: any) {
     setForm((p) => ({ ...p, [key]: value }));
   }
-  function listingPayload() {
-    const year = Number(form.year),
-      price = Number(form.price),
-      mileage = Number(form.mileage);
-    if (
-      ![form.year, form.price, form.mileage].every((v) => v.trim() !== "") ||
-      ![year, price, mileage].every(Number.isFinite)
-    )
-      throw new Error("Enter a valid year, asking price, and mileage.");
-    if (
-      year < 1900 ||
-      year > new Date().getFullYear() + 1 ||
-      price < 1000 ||
-      price > 100000000 ||
-      mileage < 0 ||
-      mileage > 3000000
-    )
-      throw new Error("Check the year, asking price, and mileage values.");
-    return { ...form, year, price, mileage };
-  }
   async function upload(files: FileList | null) {
     if (!files) return;
     setUploading(true);
@@ -579,14 +574,14 @@ function SellContent() {
     const urls: string[] = [];
     try {
       if (form.images.length + files.length > 12)
-        throw new Error("Choose up to 12 photos.");
+        throw new ApiError("Choose up to 12 photos.");
       for (const f of Array.from(files)) {
         if (f.size > 8 * 1024 * 1024)
-          throw new Error("Each photo must be under 8 MB.");
+          throw new ApiError("Each photo must be under 8 MB.");
         urls.push((await api.upload(f, f.name)).url);
       }
     } catch (e) {
-      setError((e as Error).message);
+      setError(userErrorMessage(e));
     } finally {
       setForm((p) => ({ ...p, images: [...p.images, ...urls] }));
       setUploading(false);
@@ -598,8 +593,7 @@ function SellContent() {
     setBusy(true);
     setError("");
     try {
-      const payload = listingPayload();
-      if (!payload.images.length) throw new Error("Add at least one photo.");
+      const payload = parseForm(listingFormSchema, form);
       if (id) await api.patch(`/listings/${id}`, payload);
       else
         await api.post("/listings", {
@@ -611,7 +605,7 @@ function SellContent() {
       );
       navigate("/workspace");
     } catch (e) {
-      setError((e as Error).message);
+      setError(userErrorMessage(e));
     } finally {
       setBusy(false);
     }
@@ -620,24 +614,26 @@ function SellContent() {
     setBusy(true);
     setError("");
     try {
-      await startHostedCheckout({ listing: listingPayload() });
+      await startHostedCheckout({
+        listing: parseForm(listingFormSchema, form),
+      });
     } catch (e) {
-      setError((e as Error).message);
+      setError(userErrorMessage(e));
       setBusy(false);
     }
   }
   async function submit(e: FormEvent<HTMLFormElement>) {
     e.preventDefault();
-    if (step === 0) {
-      try {
-        listingPayload();
-      } catch (err) {
-        setError((err as Error).message);
-        return;
-      }
-    }
+    setError("");
     if (step < lastStep) {
-      setStep(step + 1);
+      try {
+        if (step === 0) parseForm(listingVehicleStep, form);
+        else if (step === 1) parseForm(listingPhotosStep, form);
+        else parseForm(listingFormSchema, form);
+        setStep(step + 1);
+      } catch (error) {
+        setError(userErrorMessage(error));
+      }
       return;
     }
     if (fee) {
@@ -888,7 +884,7 @@ function SellContent() {
                 <input
                   type="tel"
                   required
-                  pattern="[+0-9 ()-]{9,20}"
+                  placeholder="0872650918"
                   value={form.phone}
                   onChange={(e) => field("phone", e.target.value)}
                 />
@@ -1793,12 +1789,15 @@ function BusinessPanel() {
     e.preventDefault();
     setBusy(true);
     try {
-      await api.post("/me/business", { ...form, contactConsent: consent });
+      await api.post(
+        "/me/business",
+        parseForm(businessSchema, { ...form, contactConsent: consent }),
+      );
       notify("Business application submitted for review.");
       setConsent(false);
       reload();
     } catch (e2) {
-      notify((e2 as Error).message);
+      notify(userErrorMessage(e2));
     } finally {
       setBusy(false);
     }

@@ -26,7 +26,13 @@ import {
   Smartphone,
 } from "lucide-react";
 import {
+  ApiError,
   brand,
+  enquirySchema,
+  financeSchema,
+  validationFeedback,
+  parseForm,
+  userErrorMessage,
   money,
   payment,
   bodyTypes,
@@ -36,6 +42,7 @@ import {
   type SavedSearch,
   type Filters,
   type Enquiry,
+  type User,
 } from "@autocars/core";
 import { api, useApp, useLoad } from "./lib";
 import {
@@ -396,17 +403,145 @@ export function Browse() {
     </div>
   );
 }
+function EnquiryForm({ car, user }: { car: Listing; user: User }) {
+  const [sent, setSent] = useState(false);
+  const [busy, setBusy] = useState(false);
+  const [errors, setErrors] = useState<Record<string, string>>({});
+  const [message, setMessage] = useState("");
+
+  async function enquire(event: React.FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    if (busy) return;
+    setErrors({});
+    setMessage("");
+    const fields = Object.fromEntries(new FormData(event.currentTarget));
+    try {
+      const payload = parseForm(enquirySchema, {
+        ...fields,
+        consent: fields.consent === "on",
+      });
+      setBusy(true);
+      await api.post(`/listings/${car.id}/enquire`, payload);
+      setSent(true);
+    } catch (error) {
+      if (error instanceof ApiError && Object.keys(error.fieldErrors).length)
+        setErrors(error.fieldErrors);
+      else
+        setMessage(
+          userErrorMessage(
+            error,
+            "We couldn’t send your enquiry. Please try again.",
+          ),
+        );
+    } finally {
+      setBusy(false);
+    }
+  }
+  const fieldError = (field: string) =>
+    errors[field] ? (
+      <small className="field-error" id={`enquiry-${field}-error`} role="alert">
+        {errors[field]}
+      </small>
+    ) : null;
+  const fieldAttributes = (field: string) => ({
+    "aria-invalid": !!errors[field],
+    "aria-describedby": errors[field] ? `enquiry-${field}-error` : undefined,
+  });
+  if (sent)
+    return (
+      <div className="success-panel" role="status">
+        <Check />
+        <h3>Enquiry sent</h3>
+        <p>The seller can contact you using the details you shared.</p>
+      </div>
+    );
+  return (
+    <form
+      noValidate
+      onSubmit={enquire}
+      className="form-stack"
+      onChange={(event) => {
+        const field = event.target.getAttribute("name");
+        if (field)
+          setErrors((previous) =>
+            previous[field] ? { ...previous, [field]: "" } : previous,
+          );
+        setMessage("");
+      }}
+    >
+      <label>
+        Your name
+        <input
+          name="name"
+          required
+          defaultValue={user.name}
+          {...fieldAttributes("name")}
+        />
+        {fieldError("name")}
+      </label>
+      <label>
+        Email
+        <input
+          type="email"
+          name="email"
+          required
+          defaultValue={user.email}
+          {...fieldAttributes("email")}
+        />
+        {fieldError("email")}
+      </label>
+      <label>
+        Phone number
+        <input
+          type="tel"
+          name="phone"
+          required
+          placeholder="0872650918"
+          defaultValue={user.phone || ""}
+          {...fieldAttributes("phone")}
+        />
+        {fieldError("phone")}
+      </label>
+      <label>
+        Message
+        <textarea
+          name="message"
+          minLength={10}
+          maxLength={2000}
+          required
+          defaultValue={`Hi, I'm interested in your ${car.year} ${car.make} ${car.model}. Is it still available?`}
+          {...fieldAttributes("message")}
+        />
+        {fieldError("message")}
+      </label>
+      <label className="checkbox">
+        <input
+          name="consent"
+          type="checkbox"
+          required
+          {...fieldAttributes("consent")}
+        />
+        I agree to share my contact details with this seller for this enquiry.
+      </label>
+      {fieldError("consent")}
+      {message && <ErrorBox message={message} />}
+      <button disabled={busy} className="button dark full">
+        {busy ? "Sending…" : "Send enquiry"}
+        <ArrowUpRight size={16} />
+      </button>
+    </form>
+  );
+}
+
 export function Detail() {
   const { id } = useParams();
-  const { user, notify, favourite, saved, toggleCompare } = useApp();
+  const { user, favourite, saved, toggleCompare } = useApp();
   const { data, error, loading } = useLoad<{ listing: Listing | null }>(
     `/listings/${id}`,
     { listing: null },
     ["catalogue", "account"],
   );
-  const [index, setIndex] = useState(0),
-    [sent, setSent] = useState(false),
-    [busy, setBusy] = useState(false);
+  const [index, setIndex] = useState(0);
   if (loading) return <Loading />;
   if (error || !data.listing)
     return (
@@ -415,22 +550,6 @@ export function Detail() {
       </div>
     );
   const car = data.listing;
-  async function enquire(e: React.FormEvent<HTMLFormElement>) {
-    e.preventDefault();
-    setBusy(true);
-    try {
-      const f = Object.fromEntries(new FormData(e.currentTarget));
-      await api.post(`/listings/${id}/enquire`, {
-        ...f,
-        consent: f.consent === "on",
-      });
-      setSent(true);
-    } catch (e) {
-      notify((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
   return (
     <div className="wrap page">
       <Link to="/cars" className="text-link">
@@ -570,59 +689,8 @@ export function Detail() {
               >
                 Sign in to enquire <ArrowRight size={16} />
               </Link>
-            ) : sent ? (
-              <div className="success-panel">
-                <Check />
-                <h3>You’ve made the first move.</h3>
-                <p>
-                  Your enquiry is in the seller’s workspace. They can use your
-                  contact details to get back to you.
-                </p>
-              </div>
             ) : (
-              <form onSubmit={enquire} className="form-stack">
-                <label>
-                  Your name
-                  <input name="name" required defaultValue={user.name} />
-                </label>
-                <label>
-                  Email
-                  <input
-                    type="email"
-                    name="email"
-                    required
-                    defaultValue={user.email}
-                  />
-                </label>
-                <label>
-                  Phone number
-                  <input
-                    type="tel"
-                    name="phone"
-                    required
-                    placeholder="e.g. 082 123 4567"
-                    pattern="[+0-9 ()-]{9,20}"
-                  />
-                </label>
-                <label>
-                  Message
-                  <textarea
-                    name="message"
-                    minLength={10}
-                    maxLength={2000}
-                    required
-                    defaultValue={`Hi, I'm interested in your ${car.year} ${car.make} ${car.model}. Is it still available?`}
-                  />
-                </label>
-                <label className="checkbox">
-                  <input name="consent" type="checkbox" required />I agree to
-                  share my contact details with this seller for this enquiry.
-                </label>
-                <button disabled={busy} className="button dark full">
-                  {busy ? "Sending…" : "Send enquiry"}
-                  <ArrowUpRight size={16} />
-                </button>
-              </form>
+              <EnquiryForm key={car.id} car={car} user={user} />
             )}
             <p className="fine-print">
               *Illustrative estimate at 11.75% over 72 months with no deposit or
@@ -644,34 +712,37 @@ export function Finance() {
     [rate, setRate] = useState("11.75"),
     [months, setMonths] = useState(72),
     [balloon, setBalloon] = useState("0");
-  const numeric = (value: string) => {
-      const n = Number(value);
-      return value.trim() !== "" && Number.isFinite(n) ? n : null;
-    },
-    bounded = (value: string, min: number, max: number) => {
-      const n = numeric(value);
-      return n !== null && n >= min && n <= max ? n : null;
-    },
-    optional = (value: string, min: number, max: number) =>
-      value.trim() === "" ? 0 : bounded(value, min, max),
-    p = bounded(price, 1000, 100000000),
-    d = p === null ? null : optional(deposit, 0, p),
-    r = bounded(rate, 0, 40),
-    b = optional(balloon, 0, 35),
-    result =
-      p !== null && d !== null && r !== null && b !== null
-        ? (() => {
-            const amount = payment(p, d, r, months, b),
-              total = amount * months + (p * b) / 100 + d;
-            return {
-              amount,
-              financed: Math.max(0, p - d),
-              balloon: (p * b) / 100,
-              interest: Math.max(0, total - p),
-              total,
-            };
-          })()
-        : null;
+  const estimate = financeSchema.safeParse({
+    price,
+    deposit,
+    rate,
+    months,
+    balloon,
+  });
+  const messages = estimate.success
+    ? {}
+    : validationFeedback(estimate.error).fieldErrors;
+  const result = estimate.success
+    ? (() => {
+        const {
+          price: p,
+          deposit: d,
+          rate: r,
+          months,
+          balloon: b,
+        } = estimate.data;
+        const amount = payment(p, d, r, months, b);
+        const total = amount * months + (p * b) / 100 + d;
+        return {
+          amount,
+          financed: p - d,
+          balloon: (p * b) / 100,
+          interest: Math.max(0, total - p),
+          total,
+        };
+      })()
+    : null;
+  const sliderPrice = Number(price);
   return (
     <div className="wrap page">
       <Eyebrow>KNOW YOUR NUMBERS</Eyebrow>
@@ -687,6 +758,7 @@ export function Finance() {
         <form className="panel form-stack" onSubmit={(e) => e.preventDefault()}>
           {[
             {
+              key: "price",
               label: "Vehicle price",
               value: price,
               set: setPrice,
@@ -696,15 +768,20 @@ export function Finance() {
               prefix: "R",
             },
             {
+              key: "deposit",
               label: "Deposit",
               value: deposit,
               set: setDeposit,
               min: 0,
-              max: p ?? 100000000,
+              max:
+                sliderPrice >= 1000 && sliderPrice <= 100000000
+                  ? sliderPrice
+                  : 100000000,
               step: 1000,
               prefix: "R",
             },
             {
+              key: "rate",
               label: "Interest rate per year",
               value: rate,
               set: setRate,
@@ -714,6 +791,7 @@ export function Finance() {
               prefix: "%",
             },
             {
+              key: "balloon",
               label: "Balloon payment",
               value: balloon,
               set: setBalloon,
@@ -743,11 +821,14 @@ export function Finance() {
                 max={x.max > 1000000 ? 1500000 : x.max}
                 step={x.step}
                 value={Math.min(
-                  Math.max(numeric(x.value) ?? x.min, x.min),
+                  Math.max(Number(x.value) || x.min, x.min),
                   x.max > 1000000 ? 1500000 : x.max,
                 )}
                 onChange={(e) => x.set(String(Number(e.target.value)))}
               />
+              {messages[x.key] && (
+                <small className="field-error">{messages[x.key]}</small>
+              )}
             </label>
           ))}
           <label>
@@ -786,8 +867,11 @@ export function Finance() {
             <span>Total paid, including deposit</span>
             <b>{result ? money(result.total) : "—"}</b>
           </div>
-          {result && p !== null && (
-            <Link className="button light full" to={`/cars?maxPrice=${p}`}>
+          {estimate.success && (
+            <Link
+              className="button light full"
+              to={`/cars?maxPrice=${Math.round(estimate.data.price)}`}
+            >
               Find cars in this budget <ArrowUpRight size={18} />
             </Link>
           )}
@@ -1039,8 +1123,8 @@ export function Legal() {
       <p>
         AutoCars is operated by AUTOCARSZA (PTY) LTD, company registration
         number 2025/554478/07. Read the{" "}
-        <a href={`https://${brand.domain}/privacy/`}>AutoCars Privacy Policy</a>
-        {" "}for more about how we handle personal information.
+        <a href={`https://${brand.domain}/privacy/`}>AutoCars Privacy Policy</a>{" "}
+        for more about how we handle personal information.
       </p>
       <h2>Your information</h2>
       <p>
