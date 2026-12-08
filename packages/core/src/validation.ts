@@ -164,6 +164,7 @@ export const authForms = {
   reset: z.object({ token, password }),
 };
 export const tokenSchema = z.object({ token });
+export const staffInviteSchema = z.object({ name, email }).strict();
 export const deleteAccountSchema = z.object({ password: currentPassword });
 export const chatMessageSchema = z.object({
   body: z

@@ -60,6 +60,8 @@ import {
   fuels,
   provinces,
   money,
+  listingRepayment,
+  listingRepaymentBasis,
   payment,
   vehicleHighlights,
   vehicleDetailGroups,
@@ -375,7 +377,9 @@ function CarCard({
           <Text style={s.small}>{car.variant}</Text>
         </Pressable>
         <Text style={s.price}>{money(car.price)}</Text>
-        <Text style={s.small}>Est. {money(payment(car.price))}/month*</Text>
+        <Text style={s.small}>
+          Est. {money(listingRepayment(car.price))}/month*
+        </Text>
         <Text style={[s.small, { marginVertical: 16 }]}>
           {car.mileage.toLocaleString()} km · {car.transmission} · {car.fuel}
         </Text>
@@ -609,6 +613,13 @@ function AutoCars() {
     Keyboard.dismiss();
     setChat(null);
   }
+  async function openWorkspace(tab?: string) {
+    const web = new URL(base);
+    if (__DEV__ && web.port === "4000") web.port = "5173";
+    await Linking.openURL(
+      `${web.origin}/workspace${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`,
+    );
+  }
   useEffect(() => {
     let cleanup = () => {};
     let disposed = false;
@@ -682,12 +693,7 @@ function AutoCars() {
           target.kind === "workspace" &&
           ["businesses", "payments", "users", "audit"].includes(target.tab)
         ) {
-          // These staff tools are provided by the web administration workspace.
-          const web = new URL(base);
-          if (__DEV__ && web.port === "4000") web.port = "5173";
-          await Linking.openURL(
-            `${web.origin}/workspace?tab=${encodeURIComponent(target.tab)}`,
-          );
+          await openWorkspace(target.tab);
           return;
         }
         setTab(
@@ -822,49 +828,71 @@ function AutoCars() {
     setSearches([]);
     setMine([]);
     setLeads([]);
+    setEnquiries([]);
+    setNotices([]);
+    setBizApp(null);
+    setBiz({ ...emptyBiz });
+    setBizConsent(false);
+    setBizFormOpen(false);
+    setShowMine(false);
+    setDeleteOpen(false);
+    setDetail(null);
+    setEnquireOpen(false);
+    setForm({ ...fresh });
+    setEditId(null);
+    setStep(0);
+    closeChat();
+    setChatMsgs([]);
+    setChatDraft("");
   }
   async function refreshAccount() {
-    if (!api.token) {
-      clearAccount();
-      return;
-    }
+    const token = api.token;
+    if (!token) return;
     try {
       const r = await api.get("/auth/me");
+      if (api.token !== token) return;
       setUser(r.user);
       setForm((p) => ({ ...p, sellerName: p.sellerName || r.user.name }));
-      const [f, ss, ml, el, en] = await Promise.all([
+      const [f, ss, ml, el, en, notices, business] = await Promise.all([
         api.get("/me/favourites"),
         api.get("/me/searches"),
         api.get("/me/listings"),
         api.get("/me/leads"),
         api.get("/me/enquiries"),
+        api.get("/me/notifications"),
+        r.user.accountType === "business" ? api.get("/me/business") : null,
       ]);
+      if (api.token !== token) return;
       setSaved(f.items);
       setSearches(ss.items);
       setMine(ml.items);
       setLeads(el.items);
       setEnquiries(en.items);
-      setNotices((await api.get("/me/notifications")).items);
-      if (r.user.accountType === "business") {
-        const b = await api.get("/me/business");
-        setBizApp(b.application);
-        if (b.application && !bizFormOpen)
-          setBiz({
-            businessName: b.application.businessName,
-            registrationNumber: b.application.registrationNumber,
-            contactName: b.application.contactName,
-            phone: b.application.phone,
-            province: b.application.province,
-            city: b.application.city,
-            website: b.application.website,
-            message: b.application.message,
-          });
-      } else setBizApp(null);
+      setNotices(notices.items);
+      setBizApp(business?.application ?? null);
+      if (business?.application && !bizFormOpen) {
+        const { application } = business;
+        setBiz({
+          businessName: application.businessName,
+          registrationNumber: application.registrationNumber,
+          contactName: application.contactName,
+          phone: application.phone,
+          province: application.province,
+          city: application.city,
+          website: application.website,
+          message: application.message,
+        });
+      }
       setAccountError("");
     } catch (e) {
+      if (api.token !== token) return;
       if (e instanceof ApiError && e.status === 401) {
         api.token = null;
         clearAccount();
+        setTab("Account");
+        setAuthMode("login");
+        setPassword("");
+        setAccountError("Your session has ended. Please sign in again.");
         await SecureStore.deleteItemAsync(tokenKey).catch(() => {});
       } else
         setAccountError(
@@ -1035,7 +1063,9 @@ function AutoCars() {
     const sub = AppState.addEventListener("change", (state) => {
       if (state === "active") {
         client.reconnect();
-        void syncNativePush(api).catch(() => {});
+        void refreshAccount()
+          .then(() => syncNativePush(api))
+          .catch(() => {});
       } else client.stop();
     });
     return () => {
@@ -1109,12 +1139,7 @@ function AutoCars() {
     api.token = null;
     await SecureStore.deleteItemAsync(tokenKey);
     liveRef.current?.reconnect();
-    setUser(null);
-    setSaved([]);
-    setSearches([]);
-    setMine([]);
-    setLeads([]);
-    setBizApp(null);
+    clearAccount();
     setPassword("");
     setTab("Account");
   }
@@ -1484,9 +1509,8 @@ function AutoCars() {
                   </View>
                 )}
                 <Text style={s.disclaimer}>
-                  *Illustrative finance at 11.75% over 72 months, no deposit or
-                  balloon, excluding fees. Use the calculator to explore your
-                  own assumptions.
+                  *{listingRepaymentBasis} Use the calculator to explore your
+                  own terms.
                 </Text>
                 <View style={s.promo}>
                   <Text style={s.lightEyebrow}>TIME FOR SOMETHING NEW?</Text>
@@ -1949,6 +1973,20 @@ function AutoCars() {
               )}
               {user && authMode !== "reset" ? (
                 <>
+                  {user.role === "admin" && (
+                    <Button
+                      onPress={() =>
+                        void openWorkspace().catch(() =>
+                          notify(
+                            "Couldn’t open the admin workspace",
+                            "Try again.",
+                          ),
+                        )
+                      }
+                    >
+                      Open admin workspace ↗
+                    </Button>
+                  )}
                   <ProfilePanel
                     api={api}
                     user={user}
@@ -2218,12 +2256,6 @@ function AutoCars() {
                     Finance calculator ↗
                   </Button>
 
-                  {user.role === "admin" && (
-                    <Text style={s.disclaimer}>
-                      The full administration workspace is available on the
-                      website at /workspace.
-                    </Text>
-                  )}
                   <View style={s.panel}>
                     <Text style={s.subtitle}>Notifications</Text>
                     <Text style={s.muted}>
@@ -2814,9 +2846,9 @@ function AutoCars() {
               </Text>
             </View>
             <Text style={s.disclaimer}>
-              Illustrative estimate, not a finance offer. Excludes fees and
-              insurance. A balloon is a final payment due at the end. Confirm
-              costs with your lender.
+              This calculator uses the loan terms you enter.{" "}
+              {listingRepaymentBasis} A balloon is a final payment due at the
+              end. Confirm costs with your lender.
             </Text>
             <Button
               disabled={!estimate.success}
@@ -2966,11 +2998,10 @@ function AutoCars() {
                     ),
                   });
                   api.token = null;
+                  clearAccount();
                   await SecureStore.deleteItemAsync(tokenKey);
                   liveRef.current?.reconnect();
-                  setDeleteOpen(false);
                   setPassword("");
-                  await refreshAccount();
                   load();
                   notify("Account deleted", "Your account has been removed.");
                 } catch (e) {

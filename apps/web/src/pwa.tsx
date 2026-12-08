@@ -3,15 +3,14 @@ import { useEffect, useState } from "react";
 import { registerSW } from "virtual:pwa-register";
 import { brand } from "@autocars/core";
 import { api, useApp, useLoad } from "./lib";
+import { isStandaloneWindow, pwaWindowModeRequest } from "./pwa-window";
 type InstallPrompt = Event & {
   prompt: () => Promise<void>;
   userChoice: Promise<{ outcome: string }>;
 };
 let installPrompt: InstallPrompt | null = null;
 const listeners = new Set<() => void>();
-let installed =
-  window.matchMedia("(display-mode: standalone)").matches ||
-  !!(navigator as any).standalone;
+let installed = isStandaloneWindow();
 let updateAvailable = false;
 const changed = () => listeners.forEach((fn) => fn());
 window.addEventListener("beforeinstallprompt", (event) => {
@@ -24,6 +23,11 @@ window.addEventListener("appinstalled", () => {
   installPrompt = null;
   changed();
 });
+if ("serviceWorker" in navigator)
+  navigator.serviceWorker.addEventListener("message", (event) => {
+    if (event.data?.type === pwaWindowModeRequest)
+      event.ports[0]?.postMessage(isStandaloneWindow());
+  });
 const updateSW = registerSW({
   immediate: true,
   onNeedRefresh() {

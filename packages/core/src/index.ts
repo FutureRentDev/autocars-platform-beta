@@ -152,6 +152,12 @@ export const money = (value: number) =>
     currency: brand.currency,
     maximumFractionDigits: 0,
   }).format(value);
+const listingRepaymentIncrement = 2500;
+const listingPriceIncrement = 100000;
+export const listingRepaymentBasis = `The minimum monthly estimate is ${money(listingRepaymentIncrement)} per ${money(listingPriceIncrement)} of the asking price. Excludes fees and insurance.`;
+export const listingRepayment = (price: number) =>
+  (price / listingPriceIncrement) * listingRepaymentIncrement;
+
 export function payment(
   price: number,
   deposit = 0,

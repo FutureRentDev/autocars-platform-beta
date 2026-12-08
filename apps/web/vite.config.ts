@@ -74,6 +74,7 @@ export default defineConfig({
         theme_color: brand.background,
         background_color: brand.background,
         display: "standalone",
+        launch_handler: { client_mode: "navigate-existing" },
         start_url: "/",
         icons: [
           { src: iconUrl("icon-192.png"), sizes: "192x192", type: "image/png" },

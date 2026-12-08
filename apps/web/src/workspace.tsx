@@ -33,6 +33,7 @@ import {
   listingPhotosStep,
   listingVehicleStep,
   parseForm,
+  staffInviteSchema,
   userErrorMessage,
   bodyTypes,
   fuels,
@@ -980,8 +981,220 @@ export function Workspace() {
 }
 const adExpired = (l: Listing) =>
   !!l.paidUntil && new Date(l.paidUntil).getTime() <= Date.now();
+type WorkspaceUser = {
+  id: string;
+  name: string;
+  email: string;
+  role: "admin" | "user";
+  verified: boolean;
+  active: boolean;
+};
+
+function AdminPeople({ currentId }: { currentId: string }) {
+  const [query, setQuery] = useState("");
+  const { data, error, loading, reload } = useLoad<{ items: WorkspaceUser[] }>(
+    `/admin/users?q=${encodeURIComponent(query.trim())}`,
+    { items: [] },
+    ["admin"],
+  );
+  const [name, setName] = useState("");
+  const [email, setEmail] = useState("");
+  const [inviting, setInviting] = useState(false);
+  const [inviteError, setInviteError] = useState("");
+  const [inviteStatus, setInviteStatus] = useState("");
+  const [confirm, setConfirm] = useState<WorkspaceUser | null>(null);
+  const [changing, setChanging] = useState(false);
+  const [changeError, setChangeError] = useState("");
+  const [changeStatus, setChangeStatus] = useState("");
+
+  async function invite(event: FormEvent<HTMLFormElement>) {
+    event.preventDefault();
+    setInviting(true);
+    setInviteError("");
+    setInviteStatus("");
+    try {
+      const { inviteSent } = await api.post<{ inviteSent: boolean }>(
+        "/admin/users",
+        parseForm(staffInviteSchema, { name, email }),
+      );
+      setInviteStatus(
+        inviteSent
+          ? `Invitation sent to ${email}. The setup link expires in one hour.`
+          : `The account was created but the invitation could not be sent. Ask ${email} to use Forgot password to request a new setup link.`,
+      );
+      setName("");
+      setEmail("");
+      await reload();
+    } catch (e) {
+      setInviteError(
+        userErrorMessage(e, "We couldn’t invite this staff member."),
+      );
+    } finally {
+      setInviting(false);
+    }
+  }
+
+  async function updateAccess() {
+    if (!confirm) return;
+    setChanging(true);
+    setChangeError("");
+    setChangeStatus("");
+    try {
+      await api.patch(`/admin/users/${encodeURIComponent(confirm.id)}`, {
+        active: !confirm.active,
+      });
+      setChangeStatus(
+        `${confirm.name}’s account was ${confirm.active ? "deactivated" : "activated"}.`,
+      );
+      setConfirm(null);
+      await reload();
+    } catch (e) {
+      setChangeError(userErrorMessage(e, "We couldn’t update this account."));
+    } finally {
+      setChanging(false);
+    }
+  }
+
+  return (
+    <>
+      <form className="panel form-stack" onSubmit={invite}>
+        <h2>Invite a staff administrator</h2>
+        <p className="muted">
+          Staff administrators have full workspace access, including account
+          management. We’ll email a link to set their password.
+        </p>
+        {inviteError && <ErrorBox message={inviteError} />}
+        {inviteStatus && <p role="status">{inviteStatus}</p>}
+        <label>
+          Full name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            required
+          />
+        </label>
+        <label>
+          Email address
+          <input
+            type="email"
+            value={email}
+            onChange={(e) => setEmail(e.target.value)}
+            required
+          />
+        </label>
+        <div>
+          <button className="button dark" disabled={inviting}>
+            {inviting ? "Sending invitation…" : "Send invitation"}
+          </button>
+        </div>
+      </form>
+      {changeStatus && <p role="status">{changeStatus}</p>}
+      <label>
+        Find an account by name or email
+        <input
+          type="search"
+          value={query}
+          maxLength={254}
+          onChange={(event) => setQuery(event.target.value)}
+        />
+      </label>
+      {error && <ErrorBox message={error} />}
+      <div className="table-scroll">
+        <table>
+          <thead>
+            <tr>
+              <th>Name</th>
+              <th>Account status</th>
+              <th>Access</th>
+              <th>Email</th>
+              <th>Role</th>
+              <th>Email verified</th>
+            </tr>
+          </thead>
+          <tbody>
+            {!data.items.length && (
+              <tr>
+                <td colSpan={6}>
+                  {loading ? "Loading accounts…" : "No matching accounts."}
+                </td>
+              </tr>
+            )}
+            {data.items.map((u) => (
+              <tr key={u.id}>
+                <td>{u.name}</td>
+                <td>{u.active ? "Active" : "Deactivated"}</td>
+                <td>
+                  {u.id === currentId ? (
+                    <small>Your account</small>
+                  ) : (
+                    <button
+                      className="button outline small"
+                      disabled={changing}
+                      aria-label={`${u.active ? "Deactivate" : "Activate"} ${u.name}`}
+                      onClick={() => {
+                        setChangeError("");
+                        setConfirm(u);
+                      }}
+                    >
+                      {u.active ? "Deactivate" : "Activate"}
+                    </button>
+                  )}
+                </td>
+                <td>{u.email}</td>
+                <td>{u.role === "admin" ? "Administrator" : "User"}</td>
+                <td>{u.verified ? "Yes" : "No"}</td>
+              </tr>
+            ))}
+          </tbody>
+        </table>
+      </div>
+      {confirm && (
+        <div className="modal-backdrop">
+          <div
+            className="modal"
+            role="dialog"
+            aria-modal="true"
+            aria-labelledby="people-confirm"
+          >
+            <h2 id="people-confirm">
+              {confirm.active ? "Deactivate" : "Activate"} {confirm.name}’s
+              account?
+            </h2>
+            <p>
+              {confirm.active
+                ? "This ends their current sessions and prevents them from signing in."
+                : "They’ll be able to sign in again."}
+            </p>
+            {changeError && <ErrorBox message={changeError} />}
+            <div className="button-row">
+              <button
+                className="button outline"
+                disabled={changing}
+                onClick={() => setConfirm(null)}
+              >
+                Cancel
+              </button>
+              <button
+                className="button dark"
+                disabled={changing}
+                onClick={updateAccess}
+              >
+                {changing
+                  ? "Updating…"
+                  : confirm.active
+                    ? "Deactivate"
+                    : "Activate"}
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+    </>
+  );
+}
+
 function WorkspaceContent() {
-  const { user, notify, subscribeLive } = useApp();
+  const { user, notify } = useApp();
   const [routeParams] = useSearchParams();
   const [tab, setTab] = useState("overview"),
     [confirm, setConfirm] = useState<{ id: string; action: string } | null>(
@@ -1027,19 +1240,16 @@ function WorkspaceContent() {
     { items: [] },
     ["account"],
   );
-  const [users, setUsers] = useState<any[]>([]),
-    [audit, setAudit] = useState<any[]>([]),
+  const [audit, setAudit] = useState<any[]>([]),
     [stats, setStats] = useState<any>(null);
   async function refreshAdmin() {
     if (isAdmin) {
       try {
-        const [s, u, a] = await Promise.all([
+        const [s, a] = await Promise.all([
           api.get("/admin/overview"),
-          api.get("/admin/users"),
           api.get("/admin/audit"),
         ]);
         setStats(s);
-        setUsers(u.items);
         setAudit(a.items);
       } catch (e) {
         notify((e as Error).message);
@@ -1187,7 +1397,7 @@ function WorkspaceContent() {
                       : tab === "business"
                         ? "Your business account."
                         : tab === "users"
-                          ? "Good people. Great drives."
+                          ? "People"
                           : "Every move, recorded."}
             </h1>
             <p className="muted">
@@ -1446,29 +1656,8 @@ function WorkspaceContent() {
         {tab === "businesses" && isAdmin && <AdminBusinesses />}
         {tab === "payments" && isAdmin && <AdminPayments />}
         {tab === "business" && isBusiness && <BusinessPanel />}
-        {tab === "users" && (
-          <div className="table-scroll">
-            <table>
-              <thead>
-                <tr>
-                  <th>Name</th>
-                  <th>Email</th>
-                  <th>Role</th>
-                  <th>Email verified</th>
-                </tr>
-              </thead>
-              <tbody>
-                {users.map((u) => (
-                  <tr key={u.id}>
-                    <td>{u.name}</td>
-                    <td>{u.email}</td>
-                    <td>{u.role}</td>
-                    <td>{u.verified ? "Yes" : "No"}</td>
-                  </tr>
-                ))}
-              </tbody>
-            </table>
-          </div>
+        {tab === "users" && isAdmin && user && (
+          <AdminPeople currentId={user.id} />
         )}
         {tab === "audit" && (
           <div className="table-scroll">

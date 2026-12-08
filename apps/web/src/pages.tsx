@@ -34,6 +34,8 @@ import {
   parseForm,
   userErrorMessage,
   money,
+  listingRepayment,
+  listingRepaymentBasis,
   payment,
   bodyTypes,
   vehicleHighlights,
@@ -673,7 +675,7 @@ export function Detail() {
           <div className="price-panel">
             <Eyebrow>YOUR NEXT MOVE</Eyebrow>
             <h2>{money(car.price)}</h2>
-            <p>Est. {money(payment(car.price))}/month*</p>
+            <p>Est. {money(listingRepayment(car.price))}/month*</p>
             <Link to={`/finance?price=${car.price}`}>
               Make the numbers work for you <ArrowUpRight size={14} />
             </Link>
@@ -693,8 +695,7 @@ export function Detail() {
               <EnquiryForm key={car.id} car={car} user={user} />
             )}
             <p className="fine-print">
-              *Illustrative estimate at 11.75% over 72 months with no deposit or
-              balloon. Excludes fees. Actual offers depend on the lender.
+              *{listingRepaymentBasis} Actual offers depend on the lender.
             </p>
           </div>
         </aside>
@@ -876,10 +877,10 @@ export function Finance() {
             </Link>
           )}
           <p>
-            This calculation is an estimate, not a finance offer or financial
-            advice. It excludes initiation fees, monthly service fees, insurance
-            and other charges. A balloon leaves a final amount payable at the
-            end. Confirm all costs with your lender.
+            This calculator uses the loan terms you enter and excludes fees and
+            insurance.{" "}
+            {listingRepaymentBasis} A balloon is a final payment due at the end.
+            Confirm costs with your lender.
           </p>
         </div>
       </div>
@@ -912,7 +913,7 @@ export function Compare() {
                 ["Transmission", c.transmission],
                 ["Fuel", c.fuel],
                 ["Location", c.city],
-                ["Est. monthly*", money(payment(c.price))],
+                ["Est. monthly*", money(listingRepayment(c.price))],
               ].map(([k, v]) => (
                 <div className="compare-row" key={k}>
                   <small>{k}</small>
@@ -941,9 +942,7 @@ export function Compare() {
         </Empty>
       )}
       <p className="fine-print">
-        *Illustrative repayments at 11.75% over 72 months, no deposit or
-        balloon, excluding fees. Listing availability may change; open each
-        listing for its current status.
+        *{listingRepaymentBasis} Open each listing for its current status.
       </p>
     </div>
   );

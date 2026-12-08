@@ -31,7 +31,7 @@ import {
   parseForm,
   userErrorMessage,
   money,
-  payment,
+  listingRepayment,
   type Listing,
   type Filters,
   bodyTypes,
@@ -277,7 +277,7 @@ export function CarCard({ car }: { car: Listing }) {
         </Link>
         <div className="car-price">
           {money(car.price)}
-          <span>Est. {money(payment(car.price))}/mo*</span>
+          <span>Est. {money(listingRepayment(car.price))}/mo*</span>
         </div>
         <div className="car-specs">
           <span>{car.mileage.toLocaleString()} km</span>

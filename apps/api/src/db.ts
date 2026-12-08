@@ -73,5 +73,9 @@ INSERT OR IGNORE INTO migrations(version) VALUES(1);
     db.exec(`BEGIN;
     CREATE TABLE user_details(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,phone TEXT NOT NULL DEFAULT '',city TEXT NOT NULL DEFAULT '',province TEXT NOT NULL DEFAULT '',avatar_url TEXT NOT NULL DEFAULT '');
     INSERT INTO migrations(version) VALUES(9);COMMIT;`);
+  if (!db.prepare("SELECT version FROM migrations WHERE version=10").get())
+    db.exec(`BEGIN;
+    CREATE TABLE deactivated_users(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,deactivated_at TEXT NOT NULL);
+    INSERT INTO migrations(version) VALUES(10);COMMIT;`);
   return db;
 }

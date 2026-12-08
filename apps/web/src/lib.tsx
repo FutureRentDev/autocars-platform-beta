@@ -129,7 +129,10 @@ export function Provider({ children }: { children: ReactNode }) {
     );
     client.start();
     const resume = () => {
-      if (document.visibilityState === "visible") client.reconnect();
+      if (document.visibilityState === "visible") {
+        client.reconnect();
+        if (user) void refreshRef.current();
+      }
     };
     window.addEventListener("online", resume);
     document.addEventListener("visibilitychange", resume);

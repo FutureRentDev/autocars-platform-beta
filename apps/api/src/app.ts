@@ -35,6 +35,7 @@ import {
   listingSchema,
   profileSchema,
   searchNameSchema,
+  staffInviteSchema,
   tokenSchema,
   validationFeedback,
   requiresAdFee,
@@ -164,8 +165,18 @@ export async function buildApp(
         (data.leadId ? `/chat/${encodeURIComponent(data.leadId)}` : "/account"),
     );
   };
+  const isDeactivated = (id: string) =>
+    !!read("SELECT user_id FROM deactivated_users WHERE user_id=?", id);
+  const activeSession = `FROM sessions s JOIN users u ON s.user_id=u.id
+    WHERE s.hash=? AND s.expires_at>? AND NOT EXISTS (
+      SELECT 1 FROM deactivated_users d WHERE d.user_id=u.id
+    )`;
   const adminIds = () =>
-    all("SELECT id FROM users WHERE role='admin'").map((r) => r.id);
+    all(
+      `SELECT u.id FROM users u WHERE u.role='admin' AND NOT EXISTS (
+        SELECT 1 FROM deactivated_users d WHERE d.user_id=u.id
+      )`,
+    ).map((r) => r.id);
   const publicUser = (u: Row) => ({
     id: u.id,
     name: u.name,
@@ -230,11 +241,7 @@ export async function buildApp(
       : undefined;
     const token = bearer || req.cookies.session;
     if (!token) return undefined;
-    return read(
-      "SELECT u.* FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.hash=? AND s.expires_at>?",
-      hashToken(token),
-      Date.now(),
-    );
+    return read(`SELECT u.* ${activeSession}`, hashToken(token), Date.now());
   }
   function fail(code: number, message: string): never {
     throw Object.assign(new Error(message), { statusCode: code, expose: true });
@@ -250,13 +257,19 @@ export async function buildApp(
   const mailer = process.env.SMTP_URL
     ? nodemailer.createTransport(process.env.SMTP_URL)
     : null;
-  async function sendToken(u: Row, kind: "verify" | "reset") {
+  async function sendToken(u: Row, kind: "verify" | "reset" | "staff-invite") {
     if (!mailer) {
       if (production) fail(503, "Email delivery is unavailable.");
       return;
     }
     const token = newToken();
-    run("DELETE FROM tokens WHERE user_id=? AND kind=?", u.id, kind);
+    if (kind === "verify")
+      run("DELETE FROM tokens WHERE user_id=? AND kind='verify'", u.id);
+    else
+      run(
+        "DELETE FROM tokens WHERE user_id=? AND kind IN ('reset','staff-invite')",
+        u.id,
+      );
     run(
       "INSERT INTO tokens VALUES(?,?,?,?)",
       hashToken(token),
@@ -264,23 +277,42 @@ export async function buildApp(
       kind,
       Date.now() + 60 * 60 * 1000,
     );
-    const link = `${origins[0]}/account?${kind}=${token}`;
+    const link = `${origins[0]}/account?${kind === "verify" ? "verify" : "reset"}=${token}`;
+    const subject = {
+      verify: "verify your email",
+      reset: "reset your password",
+      "staff-invite": "Set up your AutoCars staff account",
+    }[kind];
     await mailer.sendMail({
       from: process.env.MAIL_FROM,
       to: u.email,
-      subject: `${brand.name}: ${kind === "verify" ? "verify your email" : "reset your password"}`,
-      text: `Open this link within one hour: ${link}\nIf you did not request this, ignore this email.`,
+      subject: `${brand.name}: ${subject}`,
+      text:
+        kind === "staff-invite"
+          ? `An AutoCars administrator invited you to join the staff workspace. Set your password within one hour: ${link}\nIf you were not expecting this invitation, you can ignore it.`
+          : `Open this link within one hour: ${link}\nIf you did not request this, ignore this email.`,
     });
   }
-  async function session(req: any, reply: any, u: Row) {
+  function session(req: any, reply: any, u: Row) {
     const token = newToken();
     run("DELETE FROM sessions WHERE expires_at<?", Date.now());
-    run(
-      "INSERT INTO sessions VALUES(?,?,?)",
+    const inserted = run(
+      `INSERT INTO sessions(hash,user_id,expires_at)
+       SELECT ?,u.id,? FROM users u WHERE u.id=? AND u.password=?
+       AND NOT EXISTS (SELECT 1 FROM deactivated_users d WHERE d.user_id=u.id)`,
       hashToken(token),
-      u.id,
       Date.now() + 30 * 86400000,
+      u.id,
+      u.password,
     );
+    if (!inserted.changes) {
+      if (isDeactivated(u.id))
+        fail(
+          403,
+          "Your account has been deactivated. Please contact an administrator.",
+        );
+      fail(401, "Email or password is incorrect.");
+    }
     if (req.headers["x-client"] !== "mobile")
       reply.setCookie("session", token, {
         httpOnly: true,
@@ -296,7 +328,7 @@ export async function buildApp(
   }
   const identify = (token: string) => {
     const u = read(
-      "SELECT u.id,u.role FROM sessions s JOIN users u ON s.user_id=u.id WHERE s.hash=? AND s.expires_at>?",
+      `SELECT u.id,u.role ${activeSession}`,
       hashToken(token),
       Date.now(),
     );
@@ -374,7 +406,7 @@ export async function buildApp(
       typeof (req.body as any)?.token === "string"
     ) {
       const t = read(
-        "SELECT user_id FROM tokens WHERE hash=? AND kind='reset'",
+        "SELECT user_id FROM tokens WHERE hash=? AND kind IN ('reset','staff-invite')",
         hashToken((req.body as any).token),
       );
       if (t) users.add(t.user_id);
@@ -414,8 +446,6 @@ export async function buildApp(
     const route = req.routeOptions.url || "",
       params = req.params as any,
       body = req.body as any;
-    const admins = () =>
-      all("SELECT id FROM users WHERE role='admin'").map((r) => r.id);
     const listing = params?.id
       ? read("SELECT owner_id FROM listings WHERE id=?", params.id)
       : undefined;
@@ -425,7 +455,7 @@ export async function buildApp(
     ) {
       const listingId = params?.id || (req as any).createdListingId;
       notifications.notify(
-        admins(),
+        adminIds(),
         "Listing awaiting review",
         "A vehicle has been submitted for AutoCars review.",
         listingId
@@ -457,7 +487,7 @@ export async function buildApp(
       );
     if ((req as any).createdBusiness)
       notifications.notify(
-        admins(),
+        adminIds(),
         "New business application",
         "A dealership or professional seller has requested a business account.",
         "/workspace?tab=businesses",
@@ -664,7 +694,11 @@ export async function buildApp(
           "Password recovery requires email delivery. Please contact the operator.",
         );
       const u = read("SELECT * FROM users WHERE email=?", b.email);
-      if (u) await sendToken(u, "reset");
+      if (u && !isDeactivated(u.id))
+        await sendToken(
+          u,
+          u.role === "admin" && !u.verified ? "staff-invite" : "reset",
+        );
       return { ok: true };
     },
   );
@@ -693,25 +727,26 @@ export async function buildApp(
   app.post("/api/auth/reset", async (req) => {
     const b = authForms.reset.parse(req.body);
     const t = read(
-      "SELECT * FROM tokens WHERE hash=? AND kind=? AND expires_at>?",
+      "SELECT * FROM tokens WHERE hash=? AND kind IN ('reset','staff-invite') AND expires_at>?",
       hashToken(b.token),
-      "reset",
       Date.now(),
     );
     if (!t) fail(400, "This reset link has expired.");
     const hash = await hashPassword(b.password);
-    db.exec("BEGIN");
+    db.exec("BEGIN IMMEDIATE");
     try {
       if (
         !read(
-          "SELECT hash FROM tokens WHERE hash=? AND kind=? AND expires_at>?",
+          "SELECT hash FROM tokens WHERE hash=? AND kind IN ('reset','staff-invite') AND expires_at>?",
           hashToken(b.token),
-          "reset",
           Date.now(),
-        )
+        ) ||
+        isDeactivated(t.user_id)
       )
         fail(400, "This reset link has expired.");
       run("UPDATE users SET password=? WHERE id=?", hash, t.user_id);
+      if (t.kind === "staff-invite")
+        run("UPDATE users SET verified=1 WHERE id=?", t.user_id);
       run("DELETE FROM sessions WHERE user_id=?", t.user_id);
       run("DELETE FROM tokens WHERE user_id=?", t.user_id);
       db.exec("COMMIT");
@@ -1926,11 +1961,93 @@ export async function buildApp(
   });
   app.get("/api/admin/users", async (req) => {
     admin(req);
+    const { q } = z
+      .object({ q: z.string().trim().max(254).default("") })
+      .parse(req.query);
     return {
       items: all(
-        "SELECT id,name,email,role,verified,created_at FROM users ORDER BY created_at DESC LIMIT 1000",
-      ).map((user) => ({ ...user, ...publicUser(user) })),
+        `SELECT u.id,u.name,u.email,u.role,u.verified,u.created_at,
+          d.user_id IS NULL AS active FROM users u
+          LEFT JOIN deactivated_users d ON d.user_id=u.id
+          WHERE ?='' OR instr(lower(u.name),lower(?))>0 OR instr(lower(u.email),lower(?))>0
+          ORDER BY u.created_at DESC LIMIT 1000`,
+        q,
+        q,
+        q,
+      ).map((user) => ({
+        ...user,
+        ...publicUser(user),
+        active: !!user.active,
+      })),
     };
+  });
+  app.post("/api/admin/users", async (req, reply) => {
+    admin(req);
+    const { name, email } = staffInviteSchema.parse(req.body);
+    if (!mailer)
+      fail(503, "Email delivery is unavailable. No staff account was created.");
+    const password = await hashPassword(newToken());
+    const id = randomUUID();
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const actor = admin(req);
+      if (read("SELECT id FROM users WHERE email=?", email))
+        fail(409, "An account already uses this email address.");
+      run(
+        "INSERT INTO users VALUES(?,?,?,?,?,?,?)",
+        id,
+        name,
+        email,
+        password,
+        "admin",
+        0,
+        now(),
+      );
+      audit(actor.id, "staff.invited", id);
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    let inviteSent = true;
+    try {
+      await sendToken({ id, email }, "staff-invite");
+    } catch (e) {
+      req.log.error(e, "Staff invitation email failed");
+      inviteSent = false;
+    }
+    return reply.code(201).send({ inviteSent });
+  });
+  app.patch("/api/admin/users/:id", async (req) => {
+    const { id } = req.params as { id: string };
+    const { active } = z
+      .object({ active: z.boolean() })
+      .strict()
+      .parse(req.body);
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      const actor = admin(req);
+      if (!read("SELECT id FROM users WHERE id=?", id))
+        fail(404, "This account could not be found.");
+      if (!active && actor.id === id)
+        fail(409, "You cannot deactivate your own administrator account.");
+      const { changes } = active
+        ? run("DELETE FROM deactivated_users WHERE user_id=?", id)
+        : run("INSERT OR IGNORE INTO deactivated_users VALUES(?,?)", id, now());
+      if (changes) {
+        if (!active) {
+          run("DELETE FROM sessions WHERE user_id=?", id);
+          run("DELETE FROM tokens WHERE user_id=?", id);
+          run("DELETE FROM notification_subscriptions WHERE user_id=?", id);
+        }
+        audit(actor.id, active ? "user.activated" : "user.deactivated", id);
+      }
+      db.exec("COMMIT");
+    } catch (e) {
+      db.exec("ROLLBACK");
+      throw e;
+    }
+    return { active };
   });
   app.get("/api/admin/audit", async (req) => {
     admin(req);

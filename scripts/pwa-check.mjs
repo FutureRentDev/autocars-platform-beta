@@ -2,6 +2,7 @@ import { readFile, stat } from "node:fs/promises";
 import { resolve } from "node:path";
 import assert from "node:assert/strict";
 import vm from "node:vm";
+import { MessageChannel } from "node:worker_threads";
 const root = resolve(import.meta.dirname, "../apps/web/dist");
 const manifest = JSON.parse(
   await readFile(resolve(root, "manifest.webmanifest"), "utf8"),
@@ -9,6 +10,7 @@ const manifest = JSON.parse(
 assert.equal(manifest.id, "/");
 assert.equal(manifest.scope, "/");
 assert.equal(manifest.display, "standalone");
+assert.equal(manifest.launch_handler.client_mode, "navigate-existing");
 assert.equal(manifest.prefer_related_applications, false);
 for (const size of ["192x192", "512x512"]) {
   const icon = manifest.icons.find((i) => i.sizes === size);
@@ -47,6 +49,8 @@ for (const [, href] of faviconLinks) {
 const handlers = new Map(),
   shown = [],
   opened = [];
+let windows = [];
+let openingAllowed = true;
 const scope = {
   location: new URL("https://autocars.example/sw.js"),
   registration: {
@@ -56,8 +60,12 @@ const scope = {
   },
   clients: {
     claim: async () => {},
-    matchAll: async () => [],
-    openWindow: async (url) => opened.push(url),
+    matchAll: async () => windows,
+    openWindow: async (url) => {
+      opened.push(url);
+      if (!openingAllowed) throw new Error("Browser declined the launch");
+      return { url };
+    },
   },
   addEventListener: (name, fn) => {
     const list = handlers.get(name) || [];
@@ -73,6 +81,8 @@ vm.runInNewContext(
     location: scope.location,
     registration: scope.registration,
     URL,
+    URLSearchParams,
+    MessageChannel,
     Request,
     Response,
     Headers,
@@ -104,14 +114,109 @@ await dispatch("push", {
 });
 assert.equal(shown[0].title, "Review complete");
 assert.equal(shown[0].data.path, "/workspace");
-await dispatch("notificationclick", {
-  notification: { data: { path: "//evil.example/phishing" }, close() {} },
-});
-assert.equal(opened[0], "https://autocars.example/account");
-await dispatch("notificationclick", {
-  notification: { data: { path: "/account" }, close() {} },
-});
-assert.equal(opened[1], "https://autocars.example/account");
+async function tap(path) {
+  let closed = false;
+  await dispatch("notificationclick", {
+    notification: {
+      data: { path },
+      close() {
+        closed = true;
+      },
+    },
+  });
+  assert.ok(closed);
+}
+for (const path of [
+  "//evil.example/phishing",
+  "/\\evil.example",
+  "/account?reset=private",
+  "/api/auth/me",
+]) {
+  await tap(path);
+  assert.equal(opened.pop(), "https://autocars.example/account");
+}
+for (const path of [
+  "/chat/lead-123",
+  "/cars/car-456",
+  "/workspace?tab=businesses",
+  "/payment?id=order-789",
+]) {
+  await tap(path);
+  assert.equal(opened.pop(), "https://autocars.example" + path);
+}
+
+const calls = [];
+function windowClient(name, standalone, url = "https://autocars.example/") {
+  return {
+    url,
+    postMessage(message, [port]) {
+      assert.equal(message.type, "AUTOCARS_WINDOW_MODE");
+      port.postMessage(standalone);
+      port.close();
+    },
+    async navigate(destination) {
+      calls.push([name, destination]);
+      return {
+        async focus() {
+          calls.push([name, "focused"]);
+        },
+      };
+    },
+  };
+}
+const tab = windowClient("browser tab", false);
+const installed = windowClient("installed app", true);
+const unrelated = windowClient("other site", true, "https://other.example/");
+windows = [tab, unrelated, installed];
+await tap("/chat/lead-123");
+assert.deepEqual(calls.splice(0), [
+  ["installed app", "https://autocars.example/chat/lead-123"],
+  ["installed app", "focused"],
+]);
+assert.deepEqual(opened, []);
+
+windows = [tab];
+await tap("/cars/car-456");
+assert.equal(opened.pop(), "https://autocars.example/cars/car-456");
+assert.deepEqual(calls, []);
+
+windows = [
+  {
+    ...tab,
+    postMessage(_message, [port]) {
+      port.close();
+    },
+  },
+  installed,
+];
+await tap("/chat/lead-123");
+assert.deepEqual(calls.splice(0), [
+  ["installed app", "https://autocars.example/chat/lead-123"],
+  ["installed app", "focused"],
+]);
+assert.deepEqual(opened, []);
+
+windows = [
+  tab,
+  {
+    ...installed,
+    async navigate() {
+      throw new Error("Window closed");
+    },
+  },
+];
+await tap("/workspace?tab=businesses");
+assert.equal(opened.pop(), "https://autocars.example/workspace?tab=businesses");
+assert.deepEqual(calls, []);
+
+openingAllowed = false;
+windows = [tab];
+await tap("/payment?id=order-789");
+assert.equal(opened.pop(), "https://autocars.example/payment?id=order-789");
+assert.deepEqual(calls.splice(0), [
+  ["browser tab", "https://autocars.example/payment?id=order-789"],
+  ["browser tab", "focused"],
+]);
 console.log(
-  "PWA checks passed: install manifest/icons, push display, and safe notification click routing.",
+  "PWA checks passed: install manifest/icons, push display, and notification routing to the installed app or exact web destination.",
 );

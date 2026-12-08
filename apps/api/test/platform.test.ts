@@ -8,7 +8,7 @@ import { randomUUID } from "node:crypto";
 import sharp from "sharp";
 import { buildApp } from "../src/app";
 import { hashPassword, hashToken, newToken } from "../src/auth";
-import { payment } from "@autocars/core";
+import { listingRepayment, payment } from "@autocars/core";
 const origin = "http://localhost:5173";
 test("complete marketplace lifecycle, authorisation, uploads, moderation, enquiries, privacy and persistence", async () => {
   const dir = await mkdtemp(join(tmpdir(), "autocars-test-"));
@@ -606,6 +606,12 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
     await rm(dir, { recursive: true, force: true });
   }
 });
+test("vehicle estimates scale with the AutoCars monthly minimum", () => {
+  assert.equal(listingRepayment(100000), 2500);
+  assert.equal(listingRepayment(250000), 6250);
+  assert.equal(listingRepayment(300000), 7500);
+});
+
 test("finance handles zero interest and balloon without negative payments", () => {
   assert.equal(payment(120000, 0, 0, 12), 10000);
   assert.equal(payment(120000, 120000, 12, 72), 0);

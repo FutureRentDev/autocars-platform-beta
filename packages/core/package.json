@@ -3,7 +3,10 @@
   "version": "1.0.0",
   "private": true,
   "type": "module",
-  "exports": "./src/index.ts",
+  "exports": {
+    ".": "./src/index.ts",
+    "./notification-route": "./src/notification-route.ts"
+  },
   "dependencies": {
     "zod": "^4.1.12"
   }
