@@ -152,11 +152,23 @@ export const money = (value: number) =>
     currency: brand.currency,
     maximumFractionDigits: 0,
   }).format(value);
-const listingRepaymentIncrement = 2500;
-const listingPriceIncrement = 100000;
-export const listingRepaymentBasis = `The minimum monthly estimate is ${money(listingRepaymentIncrement)} per ${money(listingPriceIncrement)} of the asking price. Excludes fees and insurance.`;
+export const listingFinanceTerms = {
+  deposit: 35000,
+  rate: 10.75,
+  months: 72,
+  balloon: 0,
+} as const;
+export const listingFinanceDeposit = (price: number) =>
+  Math.min(price, listingFinanceTerms.deposit);
+export const listingRepaymentBasis = `Based on ${listingFinanceTerms.months} months at ${listingFinanceTerms.rate}% annual interest with a ${money(listingFinanceTerms.deposit)} deposit (capped at the vehicle price) and no balloon payment. Excludes fees and insurance.`;
 export const listingRepayment = (price: number) =>
-  (price / listingPriceIncrement) * listingRepaymentIncrement;
+  payment(
+    price,
+    listingFinanceDeposit(price),
+    listingFinanceTerms.rate,
+    listingFinanceTerms.months,
+    listingFinanceTerms.balloon,
+  );
 
 export function payment(
   price: number,

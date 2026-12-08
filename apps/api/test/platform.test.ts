@@ -606,10 +606,12 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
     await rm(dir, { recursive: true, force: true });
   }
 });
-test("vehicle estimates scale with the AutoCars monthly minimum", () => {
-  assert.equal(listingRepayment(100000), 2500);
-  assert.equal(listingRepayment(250000), 6250);
-  assert.equal(listingRepayment(300000), 7500);
+test("vehicle estimates amortise the price after the deposit over 72 months at 10.75%", () => {
+  assert.equal(listingRepayment(30000), 0);
+  assert.equal(listingRepayment(35000), 0);
+  assert.equal(listingRepayment(100000).toFixed(2), "1228.91");
+  assert.equal(listingRepayment(250000).toFixed(2), "4064.85");
+  assert.equal(listingRepayment(350000).toFixed(2), "5955.48");
 });
 
 test("finance handles zero interest and balloon without negative payments", () => {

@@ -34,6 +34,8 @@ import {
   parseForm,
   userErrorMessage,
   money,
+  listingFinanceDeposit,
+  listingFinanceTerms,
   listingRepayment,
   listingRepaymentBasis,
   payment,
@@ -190,10 +192,9 @@ export function Home() {
               reviews them. Have a car to sell? Start its next chapter.
             </Empty>
           )}
-          <p className="fine-print">
-            *Finance estimates are illustrative. Adjust the rate, deposit and
-            term in the calculator.
-          </p>
+          {data.items.length > 0 && (
+            <p className="fine-print">*{listingRepaymentBasis}</p>
+          )}
         </div>
       </section>
       <section className="wrap section split-promo">
@@ -365,6 +366,7 @@ export function Browse() {
               <CarCard key={car.id} car={car} />
             ))}
           </div>
+          <p className="fine-print">*{listingRepaymentBasis}</p>
           {data.pages > 1 && (
             <div className="pagination">
               <button
@@ -706,13 +708,14 @@ export function Detail() {
 export function Finance() {
   const [params] = useSearchParams(),
     requestedPrice = Number(params.get("price")),
-    [price, setPrice] = useState(
-      requestedPrice > 0 ? String(requestedPrice) : "350000",
+    initialPrice = requestedPrice > 0 ? requestedPrice : 350000,
+    [price, setPrice] = useState(String(initialPrice)),
+    [deposit, setDeposit] = useState(
+      String(listingFinanceDeposit(initialPrice)),
     ),
-    [deposit, setDeposit] = useState("35000"),
-    [rate, setRate] = useState("11.75"),
-    [months, setMonths] = useState(72),
-    [balloon, setBalloon] = useState("0");
+    [rate, setRate] = useState(String(listingFinanceTerms.rate)),
+    [months, setMonths] = useState<number>(listingFinanceTerms.months),
+    [balloon, setBalloon] = useState(String(listingFinanceTerms.balloon));
   const estimate = financeSchema.safeParse({
     price,
     deposit,
@@ -878,9 +881,8 @@ export function Finance() {
           )}
           <p>
             This calculator uses the loan terms you enter and excludes fees and
-            insurance.{" "}
-            {listingRepaymentBasis} A balloon is a final payment due at the end.
-            Confirm costs with your lender.
+            insurance. A balloon is a final payment due at the end. Confirm
+            costs with your lender.
           </p>
         </div>
       </div>
@@ -975,11 +977,14 @@ function GarageContent() {
         title="Saved cars"
       />
       {saved.length ? (
-        <div className="car-grid">
-          {saved.map((c) => (
-            <CarCard key={c.id} car={c} />
-          ))}
-        </div>
+        <>
+          <div className="car-grid">
+            {saved.map((c) => (
+              <CarCard key={c.id} car={c} />
+            ))}
+          </div>
+          <p className="fine-print">*{listingRepaymentBasis}</p>
+        </>
       ) : (
         <Empty
           title="Keep the good ones close."

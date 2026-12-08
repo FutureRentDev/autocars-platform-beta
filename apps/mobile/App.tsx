@@ -60,6 +60,8 @@ import {
   fuels,
   provinces,
   money,
+  listingFinanceDeposit,
+  listingFinanceTerms,
   listingRepayment,
   listingRepaymentBasis,
   payment,
@@ -545,10 +547,10 @@ function AutoCars() {
     [legalOpen, setLegalOpen] = useState(false),
     [resetToken, setResetToken] = useState(""),
     [price, setPrice] = useState("350000"),
-    [deposit, setDeposit] = useState("35000"),
-    [rate, setRate] = useState("11.75"),
-    [term, setTerm] = useState("72"),
-    [balloon, setBalloon] = useState("0"),
+    [deposit, setDeposit] = useState(String(listingFinanceTerms.deposit)),
+    [rate, setRate] = useState(String(listingFinanceTerms.rate)),
+    [term, setTerm] = useState(String(listingFinanceTerms.months)),
+    [balloon, setBalloon] = useState(String(listingFinanceTerms.balloon)),
     [form, setForm] = useState({ ...fresh }),
     [editId, setEditId] = useState<string | null>(null),
     [step, setStep] = useState(0),
@@ -1558,6 +1560,9 @@ function AutoCars() {
                     <Empty title="Keep the good ones close.">
                       Tap the heart on a car to save it here.
                     </Empty>
+                  )}
+                  {saved.length > 0 && (
+                    <Text style={s.disclaimer}>*{listingRepaymentBasis}</Text>
                   )}
                   <Text style={s.subtitle}>Saved searches</Text>
                   {searches.map((ss) => (
@@ -2753,7 +2758,10 @@ function AutoCars() {
                   outline
                   onPress={() => {
                     setPrice(String(detail.price));
-                    setDeposit("0");
+                    setDeposit(String(listingFinanceDeposit(detail.price)));
+                    setRate(String(listingFinanceTerms.rate));
+                    setTerm(String(listingFinanceTerms.months));
+                    setBalloon(String(listingFinanceTerms.balloon));
                     setDetail(null);
                     setFinanceOpen(true);
                   }}
@@ -2846,9 +2854,9 @@ function AutoCars() {
               </Text>
             </View>
             <Text style={s.disclaimer}>
-              This calculator uses the loan terms you enter.{" "}
-              {listingRepaymentBasis} A balloon is a final payment due at the
-              end. Confirm costs with your lender.
+              This calculator uses the loan terms you enter and excludes fees
+              and insurance. A balloon is a final payment due at the end.
+              Confirm costs with your lender.
             </Text>
             <Button
               disabled={!estimate.success}
