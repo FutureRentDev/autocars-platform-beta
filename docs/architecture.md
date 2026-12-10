@@ -70,6 +70,6 @@ To restore, stop the API, restore `autocars.sqlite` and the `uploads` directory 
 Automated integration tests run against an isolated temporary database and generated test-only images; those records are removed after the test. The deliverable database is not seeded. The tests cover real HTTP handlers, access control, persistence, upload decoding, listing lifecycle, enquiries and privacy operations. They do not substitute for a penetration test, real device QA, accessibility audit or load test. The Docker image build has passed without starting a container. SMTP provider deliverability, physical devices, signed native binaries and stores still require your deployment environment. See `docs/verification.md`.
 
 
-## Current live, push and checkout implementation
+## Live updates, push and listing review
 
-See `docs/live-push-payments.md` for the reconciled WebSocket invalidations, additive migrations, business account gating, notification outbox and Payfast hosted checkout. Native paid listing purchases remain a store-billing release blocker. Legacy simulator tables are preserved for existing data but are no longer used to authorise new advertisements.
+See `docs/live-push-payments.md` for the reconciled WebSocket invalidations, additive migrations, business account gating, notification outbox and manual listing review. Staff agree advertising terms directly with sellers. Historical payment records and callbacks remain available for reconciliation.

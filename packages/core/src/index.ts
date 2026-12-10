@@ -363,9 +363,6 @@ export const canSell = (user: User | null) =>
   (user.role === "admin" ||
     user.accountType !== "business" ||
     user.businessStatus === "active");
-export const requiresAdFee = (
-  user: { accountType: string; role: string } | null,
-) => !!user && user.role !== "admin" && user.accountType === "customer";
 export {
   notificationRoute,
   type NotificationRoute,

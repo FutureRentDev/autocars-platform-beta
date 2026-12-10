@@ -1,5 +1,4 @@
 import { ProfilePanel } from "./ProfilePanel";
-import { startHostedCheckout } from "./checkout";
 import { NotificationsPanel, disableWebPush } from "./pwa";
 import { useEffect, useState, type FormEvent } from "react";
 import {
@@ -41,7 +40,6 @@ import {
   money,
   brand,
   canSell,
-  requiresAdFee,
   type Listing,
   type Lead,
   type BusinessApplication,
@@ -544,9 +542,6 @@ function SellContent() {
     [busy, setBusy] = useState(false),
     [uploading, setUploading] = useState(false),
     [error, setError] = useState(""),
-    [payRef, setPayRef] = useState(""),
-    [card, setCard] = useState(""),
-    [payMsg, setPayMsg] = useState(""),
     [fetching, setFetching] = useState(!!id);
   useEffect(() => {
     if (id)
@@ -588,38 +583,21 @@ function SellContent() {
       setUploading(false);
     }
   }
-  const fee = requiresAdFee(user) && !id,
-    lastStep = fee ? 3 : 2;
+  const lastStep = 2;
   async function sendListing() {
     setBusy(true);
     setError("");
     try {
       const payload = parseForm(listingFormSchema, form);
       if (id) await api.patch(`/listings/${id}`, payload);
-      else
-        await api.post("/listings", {
-          ...payload,
-          paymentRef: payRef || undefined,
-        });
+      else await api.post("/listings", payload);
       notify(
-        "Listing submitted for review. You can track it in your workspace.",
+        "Listing submitted for review. AutoCars will contact you about the advertising terms.",
       );
       navigate("/workspace");
     } catch (e) {
       setError(userErrorMessage(e));
     } finally {
-      setBusy(false);
-    }
-  }
-  async function pay() {
-    setBusy(true);
-    setError("");
-    try {
-      await startHostedCheckout({
-        listing: parseForm(listingFormSchema, form),
-      });
-    } catch (e) {
-      setError(userErrorMessage(e));
       setBusy(false);
     }
   }
@@ -629,16 +607,11 @@ function SellContent() {
     if (step < lastStep) {
       try {
         if (step === 0) parseForm(listingVehicleStep, form);
-        else if (step === 1) parseForm(listingPhotosStep, form);
-        else parseForm(listingFormSchema, form);
+        else parseForm(listingPhotosStep, form);
         setStep(step + 1);
       } catch (error) {
         setError(userErrorMessage(error));
       }
-      return;
-    }
-    if (fee) {
-      await pay();
       return;
     }
     await sendListing();
@@ -673,12 +646,7 @@ function SellContent() {
         Tell its story. Add your photos. We’ll take a look before it goes live.
       </p>
       <div className="steps">
-        {[
-          "The essentials",
-          "Photos & story",
-          "Your details",
-          ...(fee ? ["Advertisement"] : []),
-        ].map((s, i) => (
+        {["The essentials", "Photos & story", "Your details"].map((s, i) => (
           <button
             key={s}
             disabled={busy || uploading}
@@ -838,34 +806,6 @@ function SellContent() {
               />
             </label>
           </>
-        ) : step === 3 ? (
-          <>
-            <h2>Your advertisement.</h2>
-            <p className="muted">
-              Private sellers pay a one-off {money(brand.adFee)} fee to
-              advertise a vehicle for {brand.adDays} days. Dealerships and{" "}
-              {brand.name} partners advertise under agreed commercial terms
-              instead.
-            </p>
-            <div className="listing-summary">
-              <CarFront />
-              <div>
-                <h3>
-                  {form.year} {form.make} {form.model}
-                </h3>
-                <p>
-                  {money(numericText(form.price))} · {brand.adDays}-day
-                  advertisement
-                </p>
-              </div>
-            </div>
-            <p className="fine-print">
-              Continue to Payfast’s secure checkout. AutoCars never receives
-              your card details. Your advertisement is submitted only after
-              verified payment confirmation; its {brand.adDays} days start on
-              first approval.
-            </p>
-          </>
         ) : (
           <>
             <h2>The final details.</h2>
@@ -939,8 +879,8 @@ function SellContent() {
               accept the marketplace terms.
             </label>
             <p className="fine-print">
-              Your listing will be reviewed before publication. Editing an
-              existing listing sends it back for review.
+              AutoCars will contact you to agree on advertising terms before
+              publishing. Editing a listing sends it back for review.
             </p>
           </>
         )}
@@ -961,9 +901,7 @@ function SellContent() {
             {busy
               ? "Submitting…"
               : step === lastStep
-                ? fee
-                  ? `Pay ${money(brand.adFee)} & submit`
-                  : "Submit for review"
+                ? "Submit for review"
                 : "Continue"}
             <ArrowRight size={17} />
           </button>
@@ -1202,9 +1140,6 @@ function WorkspaceContent() {
     ),
     [reason, setReason] = useState(""),
     [busy, setBusy] = useState(false),
-    [renew, setRenew] = useState<Listing | null>(null),
-    [renewCard, setRenewCard] = useState(""),
-    [renewMsg, setRenewMsg] = useState(""),
     [chat, setChat] = useState<string | null>(null);
   const isAdmin = user?.role === "admin";
   const isBusiness = user?.accountType === "business" && !isAdmin;
@@ -1282,17 +1217,10 @@ function WorkspaceContent() {
       setBusy(false);
     }
   }
-  async function renewAd() {
-    if (!renew) return;
-    setBusy(true);
-    setRenewMsg("");
-    try {
-      await startHostedCheckout({ renewId: renew.id });
-    } catch (e) {
-      setRenewMsg((e as Error).message);
-      setBusy(false);
-    }
-  }
+  const listingToPublish =
+    confirm?.action === "published"
+      ? listings.items.find((listing) => listing.id === confirm.id)
+      : undefined;
   const counts =
     isAdmin && stats
       ? [
@@ -1502,15 +1430,16 @@ function WorkspaceContent() {
                       </td>
                       <td>
                         <div className="table-actions">
-                          {isAdmin && l.status !== "published" && (
-                            <button
-                              onClick={() =>
-                                setConfirm({ id: l.id, action: "published" })
-                              }
-                            >
-                              Approve
-                            </button>
-                          )}
+                          {isAdmin &&
+                            (l.status !== "published" || adExpired(l)) && (
+                              <button
+                                onClick={() =>
+                                  setConfirm({ id: l.id, action: "published" })
+                                }
+                              >
+                                Approve
+                              </button>
+                            )}
                           {isAdmin && l.status !== "rejected" && (
                             <button
                               onClick={() =>
@@ -1520,29 +1449,26 @@ function WorkspaceContent() {
                               Reject
                             </button>
                           )}
-                          {isAdmin && l.status === "published" && (
-                            <button
-                              onClick={async () => {
-                                try {
-                                  await api.patch(`/admin/listings/${l.id}`, {
-                                    status: "published",
-                                    featured: !l.featured,
-                                  });
-                                  reloadListings();
-                                  refreshAdmin();
-                                } catch (e) {
-                                  notify((e as Error).message);
-                                }
-                              }}
-                            >
-                              {l.featured ? "Unfeature" : "Feature"}
-                            </button>
-                          )}
-                          {l.ownerId === user?.id && l.paidUntil && (
-                            <button onClick={() => setRenew(l)}>
-                              Renew ad
-                            </button>
-                          )}
+                          {isAdmin &&
+                            l.status === "published" &&
+                            !adExpired(l) && (
+                              <button
+                                onClick={async () => {
+                                  try {
+                                    await api.patch(`/admin/listings/${l.id}`, {
+                                      status: "published",
+                                      featured: !l.featured,
+                                    });
+                                    reloadListings();
+                                    refreshAdmin();
+                                  } catch (e) {
+                                    notify((e as Error).message);
+                                  }
+                                }}
+                              >
+                                {l.featured ? "Unfeature" : "Feature"}
+                              </button>
+                            )}
                           {l.ownerId === user?.id && (
                             <Link to={`/sell/${l.id}`}>Edit</Link>
                           )}
@@ -1706,8 +1632,18 @@ function WorkspaceContent() {
             <p>
               {confirm.action === "delete"
                 ? "The listing and its enquiries will be permanently removed."
-                : "This changes the listing’s availability on the marketplace."}
+                : confirm.action === "published"
+                  ? "Confirm you’ve agreed on advertising terms with the seller before publishing."
+                  : "This changes the listing’s availability on the marketplace."}
             </p>
+            {listingToPublish?.phone && (
+              <p>
+                {listingToPublish.sellerName} ·{" "}
+                <a href={`tel:${listingToPublish.phone}`}>
+                  {listingToPublish.phone}
+                </a>
+              </p>
+            )}
             {confirm.action === "rejected" && (
               <label>
                 Reason for the seller
@@ -1735,40 +1671,6 @@ function WorkspaceContent() {
                 onClick={() => act(confirm.id, confirm.action)}
               >
                 {busy ? "Updating…" : "Confirm"}
-                <Check size={16} />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
-      {renew && (
-        <div className="modal-backdrop">
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="renew-title"
-          >
-            <h2 id="renew-title">Renew this advertisement</h2>
-            <p>
-              {renew.year} {renew.make} {renew.model} — {money(brand.adFee)} for
-              another {brand.adDays} days.
-            </p>
-            {renewMsg && <p className="danger">{renewMsg}</p>}
-            <p className="fine-print">
-              You’ll enter payment details on Payfast’s secure checkout. Renewal
-              is applied only after server-verified payment.
-            </p>
-            <div className="button-row">
-              <button
-                className="button outline"
-                disabled={busy}
-                onClick={() => setRenew(null)}
-              >
-                Cancel
-              </button>
-              <button className="button dark" disabled={busy} onClick={renewAd}>
-                {busy ? "Paying…" : `Pay ${money(brand.adFee)}`}
                 <Check size={16} />
               </button>
             </div>

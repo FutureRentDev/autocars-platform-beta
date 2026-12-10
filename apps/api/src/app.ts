@@ -1,9 +1,4 @@
-import {
-  payfastConfig,
-  checkoutFields,
-  verifyPayfast,
-  type PayfastConfig,
-} from "./payfast";
+import { payfastConfig, verifyPayfast, type PayfastConfig } from "./payfast";
 import Fastify from "fastify";
 import websocket from "@fastify/websocket";
 import { LiveHub } from "./live";
@@ -38,7 +33,6 @@ import {
   staffInviteSchema,
   tokenSchema,
   validationFeedback,
-  requiresAdFee,
   type Listing,
   type Filters,
 } from "@autocars/core";
@@ -462,14 +456,14 @@ export async function buildApp(
           ? `/cars/${encodeURIComponent(listingId)}`
           : "/workspace?tab=inventory",
       );
-      if (mailer && listingId && req.headers["x-client"] === "mobile") {
+      if (mailer && listingId) {
         const reviewUrl = `${origins[0]}/cars/${encodeURIComponent(listingId)}`;
         void mailer
           .sendMail({
             from: process.env.MAIL_FROM,
             to: "admin@autocars.co.za",
             subject: `${brand.name}: listing awaiting review`,
-            text: `A vehicle listing is ready for review. Sign in with an admin account to open it: ${reviewUrl}\n\nReview queue: ${origins[0]}/workspace?tab=inventory`,
+            text: `A vehicle listing is ready for review. Contact the seller to agree on advertising terms before publishing. Sign in to open the listing: ${reviewUrl}\n\nReview queue: ${origins[0]}/workspace?tab=inventory`,
           })
           .catch((error) =>
             req.log.error(error, "Listing review email failed"),
@@ -608,7 +602,7 @@ export async function buildApp(
   app.get("/api/config", async () => ({
     brand,
     emailEnabled: !!mailer,
-    paymentsEnabled: !!paymentConfig,
+    paymentsEnabled: false,
     paymentSandbox: paymentConfig?.sandbox || false,
   }));
   app.post(
@@ -886,56 +880,11 @@ export async function buildApp(
     ).toISOString();
   }
   app.post("/api/payments/checkout", async (req) => {
-    const u = requireUser(req);
-    requireSeller(u);
-    if (req.headers["x-client"] === "mobile")
-      fail(409, "Submit your vehicle for review in the app.");
-    if (!paymentConfig)
-      fail(
-        503,
-        "Secure checkout has not been configured. Please contact AutoCars.",
-      );
-    if (production && paymentConfig.sandbox)
-      fail(503, "Live checkout is not configured.");
-    const b = z
-      .object({
-        listing: listingSchema.optional(),
-        renewId: z.string().uuid().optional(),
-      })
-      .refine(
-        (v) => !!v.listing !== !!v.renewId,
-        "Choose a new listing or a renewal.",
-      )
-      .parse(req.body);
-    if (!requiresAdFee(publicUser(u)))
-      fail(400, "This account advertises under separate commercial terms.");
-    if (b.listing) checkImages(b.listing.images, u);
-    if (b.renewId) {
-      const row = read("SELECT owner_id FROM listings WHERE id=?", b.renewId);
-      if (!row || row.owner_id !== u.id) fail(404, "Vehicle not found.");
-    }
-    const id = randomUUID();
-    run(
-      "INSERT INTO payment_orders VALUES(?,?,?,?,?,NULL,NULL,?,?,?)",
-      id,
-      u.id,
-      brand.adFee,
-      "pending",
-      JSON.stringify(b),
-      now(),
-      now(),
-      "",
+    requireUser(req);
+    fail(
+      410,
+      "Advertising is arranged directly with AutoCars. Reload and submit your vehicle for review.",
     );
-    return {
-      id,
-      ...checkoutFields(
-        paymentConfig,
-        id,
-        { name: u.name, email: u.email },
-        brand.adFee,
-        `${brand.name} ${brand.adDays}-day vehicle advertisement`,
-      ),
-    };
   });
   app.get("/api/payments/:id", async (req) => {
     const u = requireUser(req);
@@ -1096,13 +1045,6 @@ export async function buildApp(
       fail(403, "Verify your email before submitting a vehicle.");
     const b = listingSchema.parse(req.body);
     checkImages(b.images, u);
-    const privateListing = requiresAdFee(publicUser(u));
-    const manualReview = privateListing && req.headers["x-client"] === "mobile";
-    if (privateListing && !manualReview)
-      fail(
-        402,
-        "Private advertisements must be submitted through secure checkout.",
-      );
     const id = randomUUID();
     run(
       "INSERT INTO listings VALUES(?,?,?,?,?,?,?)",
@@ -1110,11 +1052,7 @@ export async function buildApp(
       u.id,
       "pending",
       0,
-      JSON.stringify({
-        ...b,
-        rejectionReason: "",
-        ...(manualReview ? { manualReview: true } : {}),
-      }),
+      JSON.stringify({ ...b, rejectionReason: "" }),
       now(),
       now(),
     );
@@ -1140,7 +1078,6 @@ export async function buildApp(
       JSON.stringify({
         ...body,
         rejectionReason: "",
-        ...(old.manualReview ? { manualReview: true } : {}),
         ...(old.paidUntil ? { paidUntil: old.paidUntil } : {}),
         ...(old.paymentOrderId ? { paymentOrderId: old.paymentOrderId } : {}),
       }),
@@ -1930,23 +1867,17 @@ export async function buildApp(
     if (b.status === "published")
       requireSeller(read("SELECT * FROM users WHERE id=?", r.owner_id)!);
     const listingData = JSON.parse(r.data);
-    if (
-      b.status === "published" &&
-      !listingData.manualReview &&
-      requiresAdFee(
-        publicUser(read("SELECT * FROM users WHERE id=?", r.owner_id)!),
-      )
-    ) {
-      const paid = read(
-        "SELECT id FROM payment_orders WHERE id=? AND user_id=? AND listing_id=? AND status='paid'",
-        listingData.paymentOrderId || "",
-        r.owner_id,
-        id,
-      );
-      if (!paid) fail(402, "A verified advertisement payment is required.");
-      if (!listingData.paidUntil) listingData.paidUntil = adExpiry();
-      else if (listingData.paidUntil <= now())
-        fail(402, "This advertisement must be renewed before publication.");
+    if (b.status === "published") {
+      if (listingData.paidUntil && listingData.paidUntil <= now()) {
+        delete listingData.paidUntil;
+        delete listingData.paymentOrderId;
+      } else if (
+        r.status === "pending" &&
+        listingData.paymentOrderId &&
+        !listingData.paidUntil
+      ) {
+        listingData.paidUntil = adExpiry();
+      }
     }
     run(
       "UPDATE listings SET status=?,featured=?,data=?,updated_at=? WHERE id=?",

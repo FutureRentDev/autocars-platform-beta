@@ -20,12 +20,12 @@ Web: session cookie and an allowed `Origin` on writes. Native: `Authorization: B
 | POST | `/auth/verify` | token; consume verification token |
 | GET | `/listings` | Published inventory with filters and pagination |
 | GET | `/listings/:id` | Public if published; otherwise owner/admin only |
-| POST | `/payments/checkout` | Authenticated website/PWA seller; `{listing}` or `{renewId}`. Stores an order for the server-configured fee and returns `{id, action, fields}` for Payfast hosted checkout. Requires merchant configuration; native purchases are blocked pending store billing |
+| POST | `/payments/checkout` | Returns 410 for authenticated clients. Advertising is agreed directly with AutoCars |
 | GET | `/payments/:id` | Owner-only verified order status |
 | GET | `/me/payments` | Own advertising payment history |
 | POST | `/payments/payfast/itn` | Provider callback; URL-encoded body, verified signature, merchant, amount, source and direct provider confirmation. Idempotent fulfilment |
 | GET | `/admin/payments` | Staff payment history including fulfilment errors requiring resolution |
-| POST | `/listings` | Admin or activated business seller; validated listing enters review. Private customer listings are created by verified payment fulfilment instead |
+| POST | `/listings` | Private seller, activated business seller or admin. Validated listings enter review from web and mobile |
 | PATCH | `/listings/:id` | Owner; complete listing data, returns to pending; preserves `paidUntil` |
 | POST | `/listings/:id/sold` | Owner/admin; removes from public inventory |
 | DELETE | `/listings/:id` | Owner/admin; permanently removes listing and its enquiries |

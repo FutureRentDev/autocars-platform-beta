@@ -1269,7 +1269,7 @@ function AutoCars() {
       await refreshAccount();
       notify(
         "Listing submitted",
-        "AutoCars will review your listing before it appears publicly.",
+        "AutoCars will contact you about the advertising terms before publishing.",
       );
       setTab("Account");
       setShowMine(true);
@@ -1803,8 +1803,9 @@ function AutoCars() {
                         accurate, and I accept the marketplace terms.
                       </CheckBox>
                       <Text style={s.disclaimer}>
-                        New and edited listings are reviewed before appearing
-                        publicly.
+                        AutoCars will contact you to agree on advertising terms
+                        before publishing. Editing a listing sends it back for
+                        review.
                       </Text>
                     </>
                   )}

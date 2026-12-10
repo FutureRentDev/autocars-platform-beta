@@ -6,11 +6,24 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import sharp from "sharp";
+import nodemailer from "nodemailer";
 import { buildApp } from "../src/app";
 import { hashPassword, hashToken, newToken } from "../src/auth";
 import { listingRepayment, payment } from "@autocars/core";
 const origin = "http://localhost:5173";
-test("complete marketplace lifecycle, authorisation, uploads, moderation, enquiries, privacy and persistence", async () => {
+test("complete marketplace lifecycle, authorisation, uploads, moderation, enquiries, privacy and persistence", async (t) => {
+  const smtpUrl = process.env.SMTP_URL;
+  process.env.SMTP_URL = "smtp://test.invalid";
+  t.after(() => {
+    if (smtpUrl === undefined) delete process.env.SMTP_URL;
+    else process.env.SMTP_URL = smtpUrl;
+  });
+  const emails: { to: string; text: string }[] = [];
+  t.mock.method(nodemailer, "createTransport", () => ({
+    async sendMail(message: { to: string; text: string }) {
+      emails.push(message);
+    },
+  }));
   const dir = await mkdtemp(join(tmpdir(), "autocars-test-"));
   const paymentConfig = {
     merchantId: "10000100",
@@ -140,84 +153,23 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       400,
       "Cannot claim someone else’s uploaded photo",
     );
-    assert.equal(
-      (await request("POST", "/api/listings", b, seller.token)).statusCode,
-      402,
-      "Personal sellers must pay the advertisement fee",
+    const checkout = await request(
+      "POST",
+      "/api/payments/checkout",
+      { listing: b },
+      seller.token,
     );
-    async function payFor(purpose: unknown) {
-      const checkout = await request(
-        "POST",
-        "/api/payments/checkout",
-        purpose,
-        seller.token,
-      );
-      assert.equal(checkout.statusCode, 200, checkout.body);
-      const fields = {
-        merchant_id: paymentConfig.merchantId,
-        m_payment_id: checkout.json().id,
-        pf_payment_id: randomUUID(),
-        payment_status: "COMPLETE",
-        amount_gross: "500.00",
-      };
-      const signature = payfastSignature(
-        Object.entries(fields),
-        paymentConfig.passphrase,
-      );
-      const result = await app.inject({
-        method: "POST",
-        url: "/api/payments/payfast/itn",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        payload: new URLSearchParams({ ...fields, signature }).toString(),
-      });
-      assert.equal(result.statusCode, 200, result.body);
-      const count = db.prepare("SELECT COUNT(*) AS n FROM listings").get()!.n;
-      const duplicate = await app.inject({
-        method: "POST",
-        url: "/api/payments/payfast/itn",
-        headers: { "content-type": "application/x-www-form-urlencoded" },
-        payload: new URLSearchParams({ ...fields, signature }).toString(),
-      });
-      assert.equal(duplicate.statusCode, 200, duplicate.body);
-      assert.equal(
-        db.prepare("SELECT COUNT(*) AS n FROM listings").get()!.n,
-        count,
-        "A webhook replay cannot create or charge for a second listing.",
-      );
-      return (
-        await request(
-          "GET",
-          `/api/payments/${checkout.json().id}`,
-          undefined,
-          seller.token,
-        )
-      ).json().payment;
-    }
-    const paid = await payFor({ listing: b });
-    const id = paid.listingId;
-    assert.ok(id);
-    const created = (
-      await request("GET", `/api/listings/${id}`, undefined, seller.token)
-    ).json().listing;
-    assert.equal(created.status, "pending");
-    assert.equal(created.greatValue, true);
+    assert.equal(checkout.statusCode, 410);
+    assert.match(checkout.json().message, /submit your vehicle for review/);
     assert.equal(
-      created.paidUntil,
-      undefined,
-      "Thirty days start at first approval, not checkout.",
-    );
-    assert.equal((await request("GET", "/api/listings")).json().total, 0);
-    assert.equal((await request("GET", `/api/listings/${id}`)).statusCode, 404);
-    assert.equal(
-      (await request("GET", `/api/listings/${id}`, undefined, seller.token))
-        .statusCode,
-      200,
+      (await request("GET", "/api/config")).json().paymentsEnabled,
+      false,
     );
     assert.equal(
-      (await request("PATCH", `/api/listings/${id}`, b, other.token))
-        .statusCode,
-      403,
+      db.prepare("SELECT COUNT(*) AS n FROM payment_orders").get()!.n,
+      0,
     );
+
     const adminId = randomUUID();
     db.prepare("INSERT INTO users VALUES(?,?,?,?,?,?,?)").run(
       adminId,
@@ -239,6 +191,35 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
     });
     const admin = adminLogin.json().token;
 
+    const webLogin = await request("POST", "/api/auth/login", {
+      email: "seller@example.com",
+      password: "A secure test password 2026",
+    });
+    assert.equal(webLogin.statusCode, 200, webLogin.body);
+    const webSubmission = await app.inject({
+      method: "POST",
+      url: "/api/listings",
+      headers: { origin, cookie: `session=${webLogin.cookies[0].value}` },
+      payload: b,
+    });
+    assert.equal(webSubmission.statusCode, 201, webSubmission.body);
+    const created = webSubmission.json().listing;
+    const id = created.id;
+    assert.equal(created.status, "pending");
+    assert.equal(created.greatValue, true);
+    assert.equal(created.paidUntil, undefined);
+    assert.equal((await request("GET", "/api/listings")).json().total, 0);
+    assert.equal((await request("GET", `/api/listings/${id}`)).statusCode, 404);
+    assert.equal(
+      (await request("GET", `/api/listings/${id}`, undefined, seller.token))
+        .statusCode,
+      200,
+    );
+    assert.equal(
+      (await request("PATCH", `/api/listings/${id}`, b, other.token))
+        .statusCode,
+      403,
+    );
     const mobileSubmission = await app.inject({
       method: "POST",
       url: "/api/listings",
@@ -259,13 +240,22 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
     const adminNotifications = (
       await request("GET", "/api/me/notifications", undefined, admin)
     ).json().items;
-    assert.ok(
-      adminNotifications.some(
-        (notice: { title: string; path: string }) =>
-          notice.title === "Listing awaiting review" &&
-          notice.path === `/cars/${mobileListing.id}`,
-      ),
-    );
+    for (const listingId of [id, mobileListing.id]) {
+      assert.ok(
+        adminNotifications.some(
+          (notice: { title: string; path: string }) =>
+            notice.title === "Listing awaiting review" &&
+            notice.path === `/cars/${listingId}`,
+        ),
+      );
+      assert.ok(
+        emails.some(
+          ({ to, text }) =>
+            to === "admin@autocars.co.za" &&
+            text.includes(`/cars/${listingId}`),
+        ),
+      );
+    }
     const mobileEdit = await request(
       "PATCH",
       `/api/listings/${mobileListing.id}`,
@@ -346,9 +336,54 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       "Expired advertisements leave the public catalogue",
     );
     assert.equal((await request("GET", `/api/listings/${id}`)).statusCode, 404);
-    const renewed = await payFor({ renewId: id });
-    assert.equal(renewed.listingId, id);
+    const reapproved = await request(
+      "PATCH",
+      `/api/admin/listings/${id}`,
+      { status: "published" },
+      admin,
+    );
+    assert.equal(reapproved.statusCode, 200, reapproved.body);
     assert.equal((await request("GET", "/api/listings")).json().total, 1);
+
+    // A renewal order started before checkout was disabled can still settle.
+    const orderId = randomUUID();
+    const date = new Date().toISOString();
+    db.prepare(
+      "INSERT INTO payment_orders(id,user_id,amount,status,purpose,created_at,updated_at) VALUES(?,?,500,'pending',?,?,?)",
+    ).run(orderId, seller.user.id, JSON.stringify({ renewId: id }), date, date);
+    const fields = {
+      merchant_id: paymentConfig.merchantId,
+      m_payment_id: orderId,
+      pf_payment_id: randomUUID(),
+      payment_status: "COMPLETE",
+      amount_gross: "500.00",
+    };
+    const signature = payfastSignature(
+      Object.entries(fields),
+      paymentConfig.passphrase,
+    );
+    const settle = () =>
+      app.inject({
+        method: "POST",
+        url: "/api/payments/payfast/itn",
+        headers: { "content-type": "application/x-www-form-urlencoded" },
+        payload: new URLSearchParams({ ...fields, signature }).toString(),
+      });
+    const settled = await settle();
+    assert.equal(settled.statusCode, 200, settled.body);
+    const { payment: renewal } = (
+      await request("GET", `/api/payments/${orderId}`, undefined, seller.token)
+    ).json();
+    assert.equal(renewal.status, "paid");
+    assert.equal(renewal.listingId, id);
+    const expiry = (await request("GET", `/api/listings/${id}`)).json().listing
+      .paidUntil;
+    assert.ok(expiry > date);
+    assert.equal((await settle()).statusCode, 200);
+    assert.equal(
+      (await request("GET", `/api/listings/${id}`)).json().listing.paidUntil,
+      expiry,
+    );
     assert.equal(
       (await request("GET", "/api/listings?sort=invalid")).statusCode,
       400,

@@ -81,31 +81,11 @@ Android cloud builds now fail with an explicit configuration message if the clie
 
 See [Expo's FCM setup guide](https://docs.expo.dev/push-notifications/fcm-credentials/) for the Firebase client and sender credential setup.
 
-## R500 private advertisements: real hosted web checkout
+## Listing review and advertising terms
 
-The R500 / 30-day price is retained in `config/brand.json`. The simulated card form and payment-success endpoint have been removed. AutoCars does not collect card numbers. Website/PWA customers submit the advertisement to Payfast's hosted checkout.
+Sellers submit new and edited vehicles for review from the website, PWA, iOS and Android. AutoCars notifies staff in the workspace, queues push notifications for registered admin devices, and emails admin@autocars.co.za through the configured SMTP transport. An administrator contacts the seller to agree advertising terms outside AutoCars before publishing. New checkouts and payment renewals are disabled.
 
-Configure server-only values from your own merchant account:
-
-```dotenv
-PAYFAST_MERCHANT_ID=your_merchant_id
-PAYFAST_MERCHANT_KEY=your_merchant_key
-PAYFAST_PASSPHRASE=your_configured_passphrase
-PAYFAST_PUBLIC_ORIGIN=https://your_public_autocars_domain
-PAYFAST_SANDBOX=true
-```
-
-Payfast must be able to POST to the public HTTPS path `/api/payments/payfast/itn`. Localhost is not reachable by the provider. Sandbox uses Payfast's actual sandbox service, not a local simulator; use the sandbox account's credentials and a public staging origin. Live production checkout requires `PAYFAST_SANDBOX=false`.
-
-The server fixes the amount, stores the draft before redirecting, signs checkout parameters, validates the notification signature/merchant/amount/source, confirms it directly with Payfast, and applies verified payments idempotently. Returning to `/payment` does not mark an order paid. A verified new advertisement enters review; its thirty days start at first approval. Verified renewal extends an existing advertisement. Paid orders that cannot be fulfilled are retained with an error and shown to staff under Advertisement payments for resolution/refund through the merchant dashboard.
-
-No real payment was taken or provider account connected during implementation. Credentials, sandbox/live callback acceptance, reconciliation, refunds, VAT/invoice wording and a live merchant acceptance test remain owner setup tasks. The old simulated records are preserved as legacy database history and cannot authorise new advertisements.
-
-## Native listing review
-
-Private sellers in the native app submit vehicles for manual review. Staff receive a review notification, with push delivery for registered admin devices, and the SMTP transport sends a review email to admin@autocars.co.za. The listing stays pending until an administrator publishes or rejects it. The native screen routes sellers through the review form and offers no checkout, payment links or renewals.
-
-Private advertisements created through the website retain their Payfast verification and expiry rules. If native paid ads are added later, implement the applicable store billing and receipt verification before offering them.
+Existing Payfast orders remain available in payment history. With the original merchant configuration, the verified callback at `/api/payments/payfast/itn` can reconcile orders started before checkout was disabled. Existing advertisement expiry dates remain in effect until an administrator republishes an expired listing following a direct agreement.
 
 ## Commands and verification
 

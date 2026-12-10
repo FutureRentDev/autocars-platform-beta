@@ -80,9 +80,9 @@ Preview/production EAS builds deliberately fail early if the API URL is missing 
 | PWA | Install manifest, supplied branding, icons, precached shell; live inventory/account actions need a connection |
 | Search engines | Production sitemap, robots and server-rendered vehicle metadata/structured data; main website is a React SPA |
 
-Saved searches are bookmarks and do not yet generate matching-stock alerts. Live updates, buyer/seller chat, customer/business applications, web/native push clients and the R500 hosted Payfast website checkout are implemented. See [live, PWA, push and payment setup](docs/live-push-payments.md).
+Saved searches are bookmarks and do not yet generate matching-stock alerts. Live updates, buyer/seller chat, customer/business applications, web/native push clients and manual listing review are implemented. See [live, PWA, push and payment setup](docs/live-push-payments.md).
 
-**Release dependencies remain explicit:** native remote push needs your EAS/APNs/FCM credentials and a signed build; real checkout needs your merchant credentials and acceptance testing. Native paid advertisements are blocked pending store billing implementation. There is no credit-provider integration, automated valuation, VIN verification, dealer team membership, dealer inventory feed sync or editorial CMS.
+**Release dependencies remain explicit:** native remote push needs your EAS/APNs/FCM credentials and a signed build. Staff agree advertising terms with sellers outside AutoCars. There is no credit-provider integration, automated valuation, VIN verification, dealer team membership, dealer inventory feed sync or editorial CMS.
 
 ## White labelling
 
