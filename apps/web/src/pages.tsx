@@ -1,4 +1,5 @@
 import { InstallAppButton } from "./pwa";
+import { adExpired, ListingActions } from "./ListingActions";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -539,11 +540,19 @@ function EnquiryForm({ car, user }: { car: Listing; user: User }) {
 
 export function Detail() {
   const { id } = useParams();
-  const { user, favourite, saved, toggleCompare } = useApp();
-  const { data, error, loading } = useLoad<{ listing: Listing | null }>(
+  const navigate = useNavigate();
+  const {
+    user,
+    loading: accountLoading,
+    favourite,
+    saved,
+    toggleCompare,
+    notify,
+  } = useApp();
+  const { data, error, loading, reload } = useLoad<{ listing: Listing | null }>(
     `/listings/${id}`,
     { listing: null },
-    ["catalogue", "account"],
+    ["catalogue", "account", "admin"],
   );
   const [index, setIndex] = useState(0);
   if (loading) return <Loading />;
@@ -551,15 +560,57 @@ export function Detail() {
     return (
       <div className="wrap page">
         <ErrorBox message={error || "Vehicle not found."} />
+        {!accountLoading && !user && (
+          <Link
+            className="button outline"
+            to={`/account?next=${encodeURIComponent(`/cars/${id}`)}`}
+          >
+            Sign in to view this listing
+          </Link>
+        )}
       </div>
     );
   const car = data.listing;
+  const isAdmin = user?.role === "admin";
+  const inventoryPath = "/workspace?tab=inventory";
   return (
     <div className="wrap page">
-      <Link to="/cars" className="text-link">
+      <Link to={isAdmin ? inventoryPath : "/cars"} className="text-link">
         <ArrowLeft size={16} />
-        Back to cars
+        {isAdmin ? "Back to inventory" : "Back to cars"}
       </Link>
+      {isAdmin && (
+        <section className="panel listing-review" aria-label="Listing review">
+          <h2>Listing review</h2>
+          <p className="muted">
+            <span className={`status ${car.status}`}>
+              {adExpired(car) ? "Expired" : car.status}
+            </span>
+            {car.featured && " · Featured"}
+            {" · "}
+            {car.sellerName}
+            {car.phone && (
+              <>
+                {" "}
+                · <a href={`tel:${car.phone}`}>{car.phone}</a>
+              </>
+            )}
+          </p>
+          <ListingActions
+            key={car.id}
+            listing={car}
+            isAdmin
+            canEdit={car.ownerId === user.id}
+            inDetail
+            onMessage={notify}
+            onUpdated={async (action) => {
+              if (action === "delete")
+                navigate(inventoryPath, { replace: true });
+              else await reload();
+            }}
+          />
+        </section>
+      )}
       <div className="detail-layout">
         <div>
           <div className="gallery">

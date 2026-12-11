@@ -1,3 +1,4 @@
+import { adExpired, ListingActions } from "./ListingActions";
 import { ProfilePanel } from "./ProfilePanel";
 import { NotificationsPanel, disableWebPush } from "./pwa";
 import { useEffect, useState, type FormEvent } from "react";
@@ -917,8 +918,6 @@ export function Workspace() {
     </RequireAuth>
   );
 }
-const adExpired = (l: Listing) =>
-  !!l.paidUntil && new Date(l.paidUntil).getTime() <= Date.now();
 type WorkspaceUser = {
   id: string;
   name: string;
@@ -1135,11 +1134,6 @@ function WorkspaceContent() {
   const { user, notify } = useApp();
   const [routeParams] = useSearchParams();
   const [tab, setTab] = useState("overview"),
-    [confirm, setConfirm] = useState<{ id: string; action: string } | null>(
-      null,
-    ),
-    [reason, setReason] = useState(""),
-    [busy, setBusy] = useState(false),
     [chat, setChat] = useState<string | null>(null);
   const isAdmin = user?.role === "admin";
   const isBusiness = user?.accountType === "business" && !isAdmin;
@@ -1195,32 +1189,6 @@ function WorkspaceContent() {
     refreshAdmin();
   }, [isAdmin]);
   useLiveUpdate(refreshAdmin, ["all", "admin"]);
-  async function act(id: string, action: string) {
-    setBusy(true);
-    try {
-      if (action === "delete") await api.delete(`/listings/${id}`);
-      else if (action === "sold") await api.post(`/listings/${id}/sold`);
-      else
-        await api.patch(`/admin/listings/${id}`, {
-          status: action,
-          reason,
-          featured: false,
-        });
-      setConfirm(null);
-      setReason("");
-      await reloadListings();
-      await refreshAdmin();
-      notify("Listing updated.");
-    } catch (e) {
-      notify((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  }
-  const listingToPublish =
-    confirm?.action === "published"
-      ? listings.items.find((listing) => listing.id === confirm.id)
-      : undefined;
   const counts =
     isAdmin && stats
       ? [
@@ -1290,11 +1258,25 @@ function WorkspaceContent() {
           <button
             key={t.key}
             className={tab === t.key ? "active" : ""}
+            aria-label={
+              t.key === "inventory" && isAdmin && stats?.pending > 0
+                ? `${t.label}, ${stats.pending} listings awaiting review`
+                : undefined
+            }
             onClick={() => setTab(t.key)}
           >
             <t.icon size={17} />
             {t.label}
-            {t.key === "inventory" && <small>{listings.items.length}</small>}
+            {t.key === "inventory" &&
+              (isAdmin ? (
+                stats?.pending > 0 && (
+                  <span className="review-count" aria-hidden="true">
+                    {stats.pending}
+                  </span>
+                )
+              ) : (
+                <small>{listings.items.length}</small>
+              ))}
           </button>
         ))}
         <Link className="button dark full" to="/sell">
@@ -1429,67 +1411,18 @@ function WorkspaceContent() {
                         {new Date(l.createdAt).toLocaleDateString("en-ZA")}
                       </td>
                       <td>
-                        <div className="table-actions">
-                          {isAdmin &&
-                            (l.status !== "published" || adExpired(l)) && (
-                              <button
-                                onClick={() =>
-                                  setConfirm({ id: l.id, action: "published" })
-                                }
-                              >
-                                Approve
-                              </button>
-                            )}
-                          {isAdmin && l.status !== "rejected" && (
-                            <button
-                              onClick={() =>
-                                setConfirm({ id: l.id, action: "rejected" })
-                              }
-                            >
-                              Reject
-                            </button>
-                          )}
-                          {isAdmin &&
-                            l.status === "published" &&
-                            !adExpired(l) && (
-                              <button
-                                onClick={async () => {
-                                  try {
-                                    await api.patch(`/admin/listings/${l.id}`, {
-                                      status: "published",
-                                      featured: !l.featured,
-                                    });
-                                    reloadListings();
-                                    refreshAdmin();
-                                  } catch (e) {
-                                    notify((e as Error).message);
-                                  }
-                                }}
-                              >
-                                {l.featured ? "Unfeature" : "Feature"}
-                              </button>
-                            )}
-                          {l.ownerId === user?.id && (
-                            <Link to={`/sell/${l.id}`}>Edit</Link>
-                          )}
-                          {l.status !== "sold" && (
-                            <button
-                              onClick={() =>
-                                setConfirm({ id: l.id, action: "sold" })
-                              }
-                            >
-                              Mark sold
-                            </button>
-                          )}
-                          <button
-                            className="danger"
-                            onClick={() =>
-                              setConfirm({ id: l.id, action: "delete" })
-                            }
-                          >
-                            Delete
-                          </button>
-                        </div>
+                        <ListingActions
+                          listing={l}
+                          isAdmin={isAdmin}
+                          canEdit={l.ownerId === user?.id}
+                          onUpdated={async () => {
+                            await Promise.all([
+                              reloadListings(),
+                              refreshAdmin(),
+                            ]);
+                          }}
+                          onMessage={notify}
+                        />
                       </td>
                     </tr>
                   ))}
@@ -1612,71 +1545,6 @@ function WorkspaceContent() {
           </div>
         )}
       </div>
-      {confirm && (
-        <div className="modal-backdrop">
-          <div
-            className="modal"
-            role="dialog"
-            aria-modal="true"
-            aria-labelledby="confirm-title"
-          >
-            <h2 id="confirm-title">
-              {confirm.action === "delete"
-                ? "Delete this listing?"
-                : confirm.action === "published"
-                  ? "Publish this listing?"
-                  : confirm.action === "rejected"
-                    ? "Send back to the seller?"
-                    : "Mark this car as sold?"}
-            </h2>
-            <p>
-              {confirm.action === "delete"
-                ? "The listing and its enquiries will be permanently removed."
-                : confirm.action === "published"
-                  ? "Confirm you’ve agreed on advertising terms with the seller before publishing."
-                  : "This changes the listing’s availability on the marketplace."}
-            </p>
-            {listingToPublish?.phone && (
-              <p>
-                {listingToPublish.sellerName} ·{" "}
-                <a href={`tel:${listingToPublish.phone}`}>
-                  {listingToPublish.phone}
-                </a>
-              </p>
-            )}
-            {confirm.action === "rejected" && (
-              <label>
-                Reason for the seller
-                <textarea
-                  value={reason}
-                  maxLength={500}
-                  onChange={(e) => setReason(e.target.value)}
-                  placeholder="Explain what needs to change."
-                />
-              </label>
-            )}
-            <div className="button-row">
-              <button
-                className="button outline"
-                disabled={busy}
-                onClick={() => setConfirm(null)}
-              >
-                Cancel
-              </button>
-              <button
-                className="button dark"
-                disabled={
-                  busy || (confirm.action === "rejected" && !reason.trim())
-                }
-                onClick={() => act(confirm.id, confirm.action)}
-              >
-                {busy ? "Updating…" : "Confirm"}
-                <Check size={16} />
-              </button>
-            </div>
-          </div>
-        </div>
-      )}
       {chat && (
         <ChatModal
           leadId={chat}

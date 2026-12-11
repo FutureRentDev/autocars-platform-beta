@@ -1558,6 +1558,33 @@ footer {
   margin-left: auto;
   font-size: 9px;
 }
+.review-count {
+  margin-left: auto;
+  min-width: 20px;
+  padding: 2px 5px;
+  border-radius: 12px;
+  background: var(--ink);
+  color: #111;
+  text-align: center;
+  font-variant-numeric: tabular-nums;
+}
+.listing-review {
+  margin-top: 18px;
+}
+.listing-review h2 {
+  font-size: 20px;
+}
+.listing-review p {
+  margin-block: 10px;
+}
+.listing-review p a {
+  text-decoration: underline;
+}
+.listing-detail-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+}
 .workspace-nav > .button {
   margin-top: 25px;
 }

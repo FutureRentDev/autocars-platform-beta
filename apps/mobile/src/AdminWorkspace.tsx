@@ -75,15 +75,20 @@ function Button({
   onPress,
   disabled,
   selected,
+  badge,
 }: {
   children: string;
   onPress: () => void;
   disabled?: boolean;
   selected?: boolean;
+  badge?: number;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
+      accessibilityLabel={
+        badge ? `${children}, ${badge} listings awaiting review` : children
+      }
       accessibilityState={{ disabled, selected }}
       disabled={disabled}
       onPress={onPress}
@@ -96,6 +101,7 @@ function Button({
       <Text style={[styles.buttonText, selected && styles.selectedText]}>
         {children}
       </Text>
+      {!!badge && <Text style={styles.reviewBadge}>{badge}</Text>}
     </Pressable>
   );
 }
@@ -129,10 +135,24 @@ function Input({
   );
 }
 
-function Card({ title, children }: { title: string; children: ReactNode }) {
+function Card({
+  title,
+  children,
+  onTitlePress,
+}: {
+  title: string;
+  children: ReactNode;
+  onTitlePress?: () => void;
+}) {
   return (
     <View style={styles.card}>
-      <Text style={styles.heading}>{title}</Text>
+      {onTitlePress ? (
+        <Pressable accessibilityRole="button" onPress={onTitlePress}>
+          <Text style={[styles.heading, styles.listingTitle]}>{title}</Text>
+        </Pressable>
+      ) : (
+        <Text style={styles.heading}>{title}</Text>
+      )}
       {children}
     </View>
   );
@@ -167,6 +187,7 @@ function Resource<T extends { id: string }>({
   title,
   header,
   render,
+  onRefresh,
 }: {
   api: ApiClient;
   path: string;
@@ -174,6 +195,7 @@ function Resource<T extends { id: string }>({
   title: string;
   header?: ReactNode;
   render: (item: T, mutate: Mutation, busy: boolean) => ReactNode;
+  onRefresh?: () => void;
 }) {
   const [items, setItems] = useState<T[]>([]);
   const [loading, setLoading] = useState(true);
@@ -223,7 +245,10 @@ function Resource<T extends { id: string }>({
       renderItem={({ item }) => <>{render(item, mutate, busy)}</>}
       keyboardShouldPersistTaps="handled"
       refreshing={loading}
-      onRefresh={() => setReload((value) => value + 1)}
+      onRefresh={() => {
+        setReload((value) => value + 1);
+        onRefresh?.();
+      }}
       ListHeaderComponent={
         <View style={styles.field}>
           <Text accessibilityRole="header" style={styles.heading}>
@@ -246,12 +271,11 @@ function Resource<T extends { id: string }>({
   );
 }
 
-function InventoryCard({
+export function AdminListingActions({
   car,
   api,
   mutate,
   busy,
-  openCar,
   editCar,
   currentId,
 }: {
@@ -259,7 +283,6 @@ function InventoryCard({
   api: ApiClient;
   mutate: Mutation;
   busy: boolean;
-  openCar: (car: Listing) => void;
   editCar: (car: Listing) => void;
   currentId: string;
 }) {
@@ -269,16 +292,8 @@ function InventoryCard({
   const moderate = (status: Listing["status"], featured = false, note = "") =>
     api.patch(`/admin/listings/${car.id}`, { status, featured, reason: note });
   return (
-    <Card title={`${car.year} ${car.make} ${car.model}`}>
-      <Text style={styles.meta}>
-        {money(car.price)} · {expired ? "Expired" : car.status}
-        {car.featured ? " · Featured" : ""}
-      </Text>
-      <Text style={styles.meta}>
-        {car.sellerName} · {car.phone}
-      </Text>
+    <>
       <View style={styles.actions}>
-        <Button onPress={() => openCar(car)}>View listing</Button>
         {car.phone ? (
           <Button onPress={() => contact(`tel:${car.phone}`)}>
             Call seller
@@ -368,7 +383,7 @@ function InventoryCard({
           </Button>
         </>
       )}
-    </Card>
+    </>
   );
 }
 
@@ -597,6 +612,7 @@ export function AdminWorkspace({
   currentId,
   revision,
   openCar,
+  onInventoryUpdated,
   openChat,
   editCar,
 }: {
@@ -607,6 +623,7 @@ export function AdminWorkspace({
   currentId: string;
   revision: number;
   openCar: (car: Listing) => void;
+  onInventoryUpdated: () => void;
   openChat: (id: string, title: string) => void;
   editCar: (car: Listing) => void;
 }) {
@@ -622,7 +639,6 @@ export function AdminWorkspace({
   const [overviewError, setOverviewError] = useState("");
   const [overviewReload, reloadOverview] = useState(0);
   useEffect(() => {
-    if (tab !== "overview") return;
     const controller = new AbortController();
     setOverviewError("");
     void api
@@ -637,7 +653,7 @@ export function AdminWorkspace({
           );
       });
     return () => controller.abort();
-  }, [api, tab, revision, overviewReload]);
+  }, [api, revision, overviewReload]);
 
   return (
     <SafeAreaView
@@ -660,6 +676,7 @@ export function AdminWorkspace({
             <Button
               key={section}
               selected={section === tab}
+              badge={section === "inventory" ? overview?.pending : undefined}
               onPress={() => setTab(section)}
             >
               {sections[section]}
@@ -707,10 +724,33 @@ export function AdminWorkspace({
             path="/admin/listings"
             revision={revision}
             title="All inventory"
+            onRefresh={() => reloadOverview((value) => value + 1)}
             render={(car, mutate, busy) => (
-              <InventoryCard
-                {...{ car, api, mutate, busy, openCar, editCar, currentId }}
-              />
+              <Card
+                title={`${car.year} ${car.make} ${car.model}`}
+                onTitlePress={() => openCar(car)}
+              >
+                <Text style={styles.meta}>
+                  {money(car.price)} ·{" "}
+                  {car.paidUntil && Date.parse(car.paidUntil) <= Date.now()
+                    ? "Expired"
+                    : car.status}
+                  {car.featured ? " · Featured" : ""}
+                </Text>
+                <Text style={styles.meta}>
+                  {car.sellerName} · {car.phone}
+                </Text>
+                <Button onPress={() => openCar(car)}>View listing</Button>
+                <AdminListingActions
+                  {...{ car, api, busy, editCar, currentId }}
+                  mutate={(request) =>
+                    mutate(async () => {
+                      await request();
+                      onInventoryUpdated();
+                    })
+                  }
+                />
+              </Card>
             )}
           />
         )}
@@ -840,6 +880,7 @@ const styles = StyleSheet.create({
     fontWeight: "700",
   },
   heading: { color: brand.primary, fontSize: 17, fontWeight: "600" },
+  listingTitle: { textDecorationLine: "underline" },
   tabs: {
     flexDirection: "row",
     flexWrap: "wrap",
@@ -875,6 +916,9 @@ const styles = StyleSheet.create({
   },
   button: {
     alignSelf: "flex-start",
+    flexDirection: "row",
+    alignItems: "center",
+    gap: 6,
     justifyContent: "center",
     minHeight: 44,
     borderWidth: 1,
@@ -884,6 +928,15 @@ const styles = StyleSheet.create({
     paddingVertical: 6,
   },
   buttonText: { color: brand.primary, fontSize: 13, fontWeight: "600" },
+  reviewBadge: {
+    color: "#fff",
+    backgroundColor: "#923629",
+    borderRadius: 10,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    fontSize: 11,
+    fontWeight: "700",
+  },
   selected: { backgroundColor: brand.primary, borderColor: brand.primary },
   selectedText: { color: brand.background },
   disabled: { opacity: 0.5 },

@@ -32,6 +32,7 @@ import Constants from "expo-constants";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { ProfilePanel } from "./src/ProfilePanel";
 import {
+  AdminListingActions,
   AdminWorkspace,
   adminSection,
   type AdminSection,
@@ -536,6 +537,7 @@ function AutoCars() {
     [catalogueLoading, setCatalogueLoading] = useState(false),
     [accountError, setAccountError] = useState(""),
     [detail, setDetail] = useState<Listing | null>(null),
+    [detailBusy, setDetailBusy] = useState(false),
     [photo, setPhoto] = useState(0),
     [saved, setSaved] = useState<Listing[]>([]),
     [searches, setSearches] = useState<SavedSearch[]>([]),
@@ -586,6 +588,7 @@ function AutoCars() {
     liveRef = useRef<LiveClient | null>(null);
   const catalogueRequest = useRef(0);
   const cataloguePending = useRef(false);
+  const detailMutation = useRef(false);
   stateRef.current = { filters, page };
   detailRef.current = detail;
   const notify = (
@@ -677,7 +680,11 @@ function AutoCars() {
         void refreshAccount();
       } else if (target.kind === "listing") {
         const r = await api.get(`/listings/${target.id}`);
-        if (notificationNavigation.current === navigation) openCar(r.listing);
+        if (notificationNavigation.current === navigation) {
+          if (user?.role === "admin" && r.listing.status === "pending")
+            setWorkspaceTab("inventory");
+          openCar(r.listing);
+        }
       } else if (target.kind === "payment") {
         setTab("Account");
         setShowMine(true);
@@ -1008,25 +1015,26 @@ function AutoCars() {
   liveRefresh.current = async (topics) => {
     if (topics.includes("admin") || topics.includes("all"))
       setWorkspaceRevision((value) => value + 1);
-    if (topics.includes("all") || topics.includes("catalogue")) {
-      void load(filters, page, true);
-      if (detail)
-        try {
-          const r = await api.get(`/listings/${detail.id}`);
-          if (detailRef.current?.id === detail.id) setDetail(r.listing);
-        } catch (e) {
-          if (
-            detailRef.current?.id === detail.id &&
-            e instanceof ApiError &&
-            e.status === 404
-          ) {
-            setDetail(null);
-            Alert.alert(
-              "Listing unavailable",
-              "This vehicle is no longer publicly available.",
-            );
-          }
+    const catalogueChanged =
+      topics.includes("all") || topics.includes("catalogue");
+    if (detail && (catalogueChanged || topics.includes("admin"))) {
+      void refreshListingDetail(detail.id).catch((e: unknown) => {
+        if (
+          !detailMutation.current &&
+          detailRef.current?.id === detail.id &&
+          e instanceof ApiError &&
+          e.status === 404
+        ) {
+          setDetail(null);
+          Alert.alert(
+            "Listing unavailable",
+            "This vehicle is no longer available.",
+          );
         }
+      });
+    }
+    if (catalogueChanged) {
+      void load(filters, page, true);
       void Promise.all(
         compare.map(async (c) => {
           try {
@@ -1186,8 +1194,35 @@ function AutoCars() {
     setPhoto(0);
     setEnquireOpen(false);
   }
+  async function refreshListingDetail(id: string) {
+    const { listing } = await api.get<{ listing: Listing }>(`/listings/${id}`);
+    setDetail((current) => (current?.id === id ? listing : current));
+  }
+  async function moderateDetail(request: () => Promise<unknown>) {
+    if (!detail || detailMutation.current) return;
+    const id = detail.id;
+    detailMutation.current = true;
+    setDetailBusy(true);
+    try {
+      await request();
+      setWorkspaceRevision((value) => value + 1);
+      try {
+        await refreshListingDetail(id);
+      } catch (e) {
+        if (e instanceof ApiError && e.status === 404)
+          setDetail((current) => (current?.id === id ? null : current));
+        else report(e);
+      }
+    } catch (e) {
+      report(e);
+    } finally {
+      detailMutation.current = false;
+      setDetailBusy(false);
+    }
+  }
   function editListing(listing: Listing) {
     setWorkspaceTab(null);
+    setDetail(null);
     setEditId(listing.id);
     setForm({
       ...listing,
@@ -2581,6 +2616,7 @@ function AutoCars() {
           currentId={user.id}
           revision={workspaceRevision}
           openCar={openCar}
+          onInventoryUpdated={() => setWorkspaceRevision((value) => value + 1)}
           editCar={editListing}
           openChat={openChat}
         />
@@ -2691,6 +2727,7 @@ function AutoCars() {
           {modalHeader("Your next chapter", () => setDetail(null))}
           {detail && (
             <ScrollView
+              automaticallyAdjustKeyboardInsets
               keyboardShouldPersistTaps="handled"
               contentContainerStyle={{ paddingBottom: 30 }}
             >
@@ -2740,6 +2777,25 @@ function AutoCars() {
                 </Text>
                 <Text style={s.muted}>{detail.variant}</Text>
                 <Text style={s.price}>{money(detail.price)}</Text>
+                {user?.role === "admin" && (
+                  <View style={[s.panel, { gap: 10, marginTop: 16 }]}>
+                    <Text style={s.subtitle}>Listing review</Text>
+                    <Text style={s.muted}>
+                      {adExpired(detail) ? "Expired" : detail.status}
+                      {detail.featured ? " · Featured" : ""} ·{" "}
+                      {detail.sellerName}
+                    </Text>
+                    <AdminListingActions
+                      key={detail.id}
+                      car={detail}
+                      api={api}
+                      mutate={moderateDetail}
+                      busy={detailBusy}
+                      editCar={editListing}
+                      currentId={user.id}
+                    />
+                  </View>
+                )}
                 <View style={s.pillRow}>
                   {vehicleHighlights(detail).map((value) => (
                     <View key={value} style={s.specPill}>

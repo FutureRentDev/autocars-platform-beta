@@ -233,6 +233,18 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
     assert.equal(mobileSubmission.statusCode, 201, mobileSubmission.body);
     const mobileListing = mobileSubmission.json().listing;
     assert.equal(mobileListing.status, "pending");
+    const pendingReviews = async () =>
+      (await request("GET", "/api/admin/overview", undefined, admin)).json()
+        .pending;
+    assert.equal(await pendingReviews(), 2);
+    const pendingDetail = await request(
+      "GET",
+      `/api/listings/${id}`,
+      undefined,
+      admin,
+    );
+    assert.equal(pendingDetail.statusCode, 200);
+    assert.equal(pendingDetail.json().listing.phone, b.phone);
     assert.equal(
       (await request("GET", `/api/listings/${mobileListing.id}`)).statusCode,
       404,
@@ -263,6 +275,33 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       seller.token,
     );
     assert.equal(mobileEdit.statusCode, 200, mobileEdit.body);
+    const rejection = await request(
+      "PATCH",
+      `/api/admin/listings/${mobileListing.id}`,
+      { status: "rejected", reason: "Please add a clearer photo." },
+      admin,
+    );
+    assert.equal(rejection.statusCode, 200, rejection.body);
+    assert.equal(await pendingReviews(), 1);
+    assert.equal(
+      (
+        await request(
+          "GET",
+          `/api/listings/${mobileListing.id}`,
+          undefined,
+          admin,
+        )
+      ).json().listing.status,
+      "rejected",
+    );
+    const resubmission = await request(
+      "PATCH",
+      `/api/listings/${mobileListing.id}`,
+      b,
+      seller.token,
+    );
+    assert.equal(resubmission.statusCode, 200, resubmission.body);
+    assert.equal(await pendingReviews(), 2);
     const mobileApproval = await request(
       "PATCH",
       `/api/admin/listings/${mobileListing.id}`,
@@ -270,6 +309,7 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       admin,
     );
     assert.equal(mobileApproval.statusCode, 200, mobileApproval.body);
+    assert.equal(await pendingReviews(), 1);
     assert.equal(
       (await request("GET", `/api/listings/${mobileListing.id}`)).statusCode,
       200,
@@ -304,6 +344,7 @@ test("complete marketplace lifecycle, authorisation, uploads, moderation, enquir
       ).statusCode,
       200,
     );
+    assert.equal(await pendingReviews(), 0);
     assert.equal(
       (await request("GET", "/api/listings?q=corolla&maxPrice=400000")).json()
         .total,
