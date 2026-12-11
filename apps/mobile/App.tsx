@@ -31,6 +31,11 @@ import { StatusBar } from "expo-status-bar";
 import Constants from "expo-constants";
 import Ionicons from "@expo/vector-icons/Ionicons";
 import { ProfilePanel } from "./src/ProfilePanel";
+import {
+  AdminWorkspace,
+  adminSection,
+  type AdminSection,
+} from "./src/AdminWorkspace";
 import { resolveApiUrl } from "./src/api-url";
 import * as SecureStore from "expo-secure-store";
 import * as ImagePicker from "expo-image-picker";
@@ -514,6 +519,8 @@ function AutoCars() {
   const cardPhotoHeight = Math.min(320, Math.round(windowWidth * 0.55));
   const [tab, setTab] = useState<Tab>("Explore"),
     [user, setUser] = useState<User | null>(null),
+    [workspaceTab, setWorkspaceTab] = useState<AdminSection | null>(null),
+    [workspaceRevision, setWorkspaceRevision] = useState(0),
     [ready, setReady] = useState(false),
     [items, setItems] = useState<Listing[]>([]),
     [total, setTotal] = useState(0),
@@ -615,13 +622,6 @@ function AutoCars() {
     Keyboard.dismiss();
     setChat(null);
   }
-  async function openWorkspace(tab?: string) {
-    const web = new URL(base);
-    if (__DEV__ && web.port === "4000") web.port = "5173";
-    await Linking.openURL(
-      `${web.origin}/workspace${tab ? `?tab=${encodeURIComponent(tab)}` : ""}`,
-    );
-  }
   useEffect(() => {
     let cleanup = () => {};
     let disposed = false;
@@ -651,6 +651,7 @@ function AutoCars() {
     }
     setNotificationPath(null);
     const navigation = ++notificationNavigation.current;
+    setWorkspaceTab(null);
     setDetail(null);
     setChat(null);
     setFilterOpen(false);
@@ -691,11 +692,12 @@ function AutoCars() {
             payment.error || `Payment status: ${payment.status}`,
           );
       } else {
-        if (
-          target.kind === "workspace" &&
-          ["businesses", "payments", "users", "audit"].includes(target.tab)
-        ) {
-          await openWorkspace(target.tab);
+        const section =
+          target.kind === "workspace" && user?.role === "admin"
+            ? adminSection(target.tab)
+            : undefined;
+        if (section) {
+          setWorkspaceTab(section);
           return;
         }
         setTab(
@@ -826,6 +828,7 @@ function AutoCars() {
   }, [chat?.id]);
   function clearAccount() {
     setUser(null);
+    setWorkspaceTab(null);
     setSaved([]);
     setSearches([]);
     setMine([]);
@@ -1003,6 +1006,8 @@ function AutoCars() {
   }, []);
   const liveRefresh = useRef(async (_topics: string[]) => {});
   liveRefresh.current = async (topics) => {
+    if (topics.includes("admin") || topics.includes("all"))
+      setWorkspaceRevision((value) => value + 1);
     if (topics.includes("all") || topics.includes("catalogue")) {
       void load(filters, page, true);
       if (detail)
@@ -1181,6 +1186,19 @@ function AutoCars() {
     setPhoto(0);
     setEnquireOpen(false);
   }
+  function editListing(listing: Listing) {
+    setWorkspaceTab(null);
+    setEditId(listing.id);
+    setForm({
+      ...listing,
+      year: String(listing.year),
+      price: String(listing.price),
+      mileage: String(listing.mileage),
+    });
+    setStep(0);
+    setConsent(false);
+    setTab("Sell");
+  }
   function update<K extends keyof typeof form>(k: K, v: (typeof form)[K]) {
     setForm((p) => ({ ...p, [k]: v }));
   }
@@ -1304,10 +1322,17 @@ function AutoCars() {
         </Text>
       </SafeAreaView>
     );
+  const adminTab = user?.role === "admin" ? workspaceTab : null;
+  const behindWorkspace = {
+    accessibilityElementsHidden: !!adminTab,
+    importantForAccessibility: adminTab
+      ? ("no-hide-descendants" as const)
+      : ("auto" as const),
+  };
   return (
     <SafeAreaView style={s.screen} edges={["top", "left", "right"]}>
       <StatusBar style="light" />
-      <View style={s.header}>
+      <View style={s.header} {...behindWorkspace}>
         <Pressable
           accessibilityRole="button"
           accessibilityLabel={`${brand.name} home`}
@@ -1321,6 +1346,7 @@ function AutoCars() {
       </View>
       <KeyboardAvoidingView
         style={s.flex}
+        {...behindWorkspace}
         behavior={Platform.OS === "ios" ? "padding" : undefined}
       >
         <ScrollView
@@ -1980,17 +2006,8 @@ function AutoCars() {
               {user && authMode !== "reset" ? (
                 <>
                   {user.role === "admin" && (
-                    <Button
-                      onPress={() =>
-                        void openWorkspace().catch(() =>
-                          notify(
-                            "Couldn’t open the admin workspace",
-                            "Try again.",
-                          ),
-                        )
-                      }
-                    >
-                      Open admin workspace ↗
+                    <Button onPress={() => setWorkspaceTab("overview")}>
+                      Open admin workspace
                     </Button>
                   )}
                   <ProfilePanel
@@ -2066,20 +2083,7 @@ function AutoCars() {
                           </Text>
                         )}
                         <View style={[s.row, { gap: 22, marginTop: 18 }]}>
-                          <Pressable
-                            onPress={() => {
-                              setEditId(l.id);
-                              setForm({
-                                ...l,
-                                year: String(l.year),
-                                price: String(l.price),
-                                mileage: String(l.mileage),
-                              });
-                              setStep(0);
-                              setConsent(false);
-                              setTab("Sell");
-                            }}
-                          >
+                          <Pressable onPress={() => editListing(l)}>
                             <Text style={s.link}>Edit ↗</Text>
                           </Pressable>
                           {l.status !== "sold" && (
@@ -2507,14 +2511,18 @@ function AutoCars() {
         </ScrollView>
       </KeyboardAvoidingView>
       {compare.length > 0 && (
-        <Pressable style={s.compareBar} onPress={() => setCompareOpen(true)}>
+        <Pressable
+          style={s.compareBar}
+          {...behindWorkspace}
+          onPress={() => setCompareOpen(true)}
+        >
           <Text style={{ color: "#111", fontSize: 12 }}>
             ⇄ Compare cars · {compare.length}/3
           </Text>
           <Text style={{ color: "#111" }}>↗</Text>
         </Pressable>
       )}
-      <SafeAreaView edges={["bottom"]} style={s.tabBar}>
+      <SafeAreaView edges={["bottom"]} style={s.tabBar} {...behindWorkspace}>
         <View style={s.tabs}>
           {(["Explore", "Saved", "Sell", "Inbox", "Account"] as Tab[]).map(
             (t) => (
@@ -2564,6 +2572,19 @@ function AutoCars() {
           )}
         </View>
       </SafeAreaView>
+      {adminTab && user && (
+        <AdminWorkspace
+          api={api}
+          tab={adminTab}
+          setTab={setWorkspaceTab}
+          close={() => setWorkspaceTab(null)}
+          currentId={user.id}
+          revision={workspaceRevision}
+          openCar={openCar}
+          editCar={editListing}
+          openChat={openChat}
+        />
+      )}
       <Modal
         visible={filterOpen}
         animationType="slide"

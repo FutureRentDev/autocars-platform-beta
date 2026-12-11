@@ -4,11 +4,13 @@ import { readFileSync } from "node:fs";
 import { nativeTextViolations } from "../native-text.mjs";
 
 test("native screens contain no raw text nodes outside text containers, including fragments", () => {
-  const source = readFileSync(
-    new URL("../../apps/mobile/App.tsx", import.meta.url),
-    "utf8",
-  );
-  assert.deepEqual(nativeTextViolations(source), []);
+  for (const filename of ["App.tsx", "src/AdminWorkspace.tsx"]) {
+    const source = readFileSync(
+      new URL(`../../apps/mobile/${filename}`, import.meta.url),
+      "utf8",
+    );
+    assert.deepEqual(nativeTextViolations(source, filename), [], filename);
+  }
 });
 test("native text check catches stray fragment spaces without rejecting Text and text wrappers", () => {
   assert.equal(nativeTextViolations('<View><>{" "}</></View>').length, 1);
