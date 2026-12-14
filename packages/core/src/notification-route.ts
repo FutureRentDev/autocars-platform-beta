@@ -41,6 +41,7 @@ export function notificationRoute(value: unknown): NotificationRoute | null {
           "businesses",
           "payments",
           "users",
+          "reports",
           "audit",
         ].includes(tab)
       )

@@ -29,6 +29,7 @@ import {
   filterSchema,
   listingSchema,
   profileSchema,
+  reportSchema,
   searchNameSchema,
   staffInviteSchema,
   tokenSchema,
@@ -243,6 +244,80 @@ export async function buildApp(
   function requireUser(req: any) {
     return current(req) || fail(401, "Please sign in to continue.");
   }
+  function isBlocked(first: string, second: string) {
+    return !!read(
+      `SELECT 1 FROM user_blocks
+       WHERE (blocker_id=? AND blocked_id=?) OR (blocker_id=? AND blocked_id=?)`,
+      first,
+      second,
+      second,
+      first,
+    );
+  }
+  function checkMessageContent(text: string) {
+    const normalized = text
+      .normalize("NFKC")
+      .replace(/[’‘]/g, "'")
+      .replace(/\s+/g, " ");
+    if (
+      /\b(?:(?:i|we)(?:'ll| will| (?:am|are) going to) (?:(?:kill|rape|stab|murder) you|shoot you(?!\s+(?:a|an|the|over)\b))|kill yourself)\b/i.test(
+        normalized,
+      )
+    )
+      fail(
+        400,
+        "Your message contains a threat or abusive language. Edit it before sending.",
+      );
+  }
+  function saveReport(
+    reporterId: string,
+    subjectId: string | null,
+    target: {
+      id: string;
+      listingId: string;
+      leadId?: string;
+      snapshot: string;
+    },
+    report: z.infer<typeof reportSchema>,
+  ) {
+    if (reporterId === subjectId)
+      fail(400, "You can’t report your own content or account.");
+    db.exec("BEGIN IMMEDIATE");
+    let inserted = false;
+    try {
+      const result = run(
+        `INSERT INTO content_reports
+        (id,reporter_id,subject_id,kind,target_id,listing_id,lead_id,reason,details,snapshot,created_at)
+       VALUES(?,?,?,?,?,?,?,?,?,?,?)
+       ON CONFLICT(reporter_id,kind,target_id) WHERE status='open' DO NOTHING`,
+        randomUUID(),
+        reporterId,
+        subjectId,
+        report.kind,
+        target.id,
+        target.listingId,
+        target.leadId ?? null,
+        report.reason,
+        report.details,
+        target.snapshot,
+        now(),
+      );
+      inserted = !!result.changes;
+      if (inserted)
+        notifications.notify(
+          adminIds(),
+          "New safety report",
+          "An AutoCars report is ready to review.",
+          "/workspace?tab=reports",
+        );
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    if (inserted) live.publish({ admin: true });
+    return { ok: true };
+  }
   function admin(req: any) {
     const u = requireUser(req);
     if (u.role !== "admin") fail(403, "Administrator access required.");
@@ -345,6 +420,8 @@ export async function buildApp(
     const route = req.routeOptions.url || "",
       id = (req.params as any)?.id,
       u = current(req);
+    if (route.endsWith("/reports") || route.startsWith("/api/admin/reports/"))
+      return;
     const users = new Set<string>(u ? [u.id] : []);
     let publicChange = false;
     if (route.includes("/listings") && id) {
@@ -757,6 +834,13 @@ export async function buildApp(
       "(json_extract(data,'$.paidUntil') IS NULL OR json_extract(data,'$.paidUntil')>?)",
     ];
     const args: any[] = [now()];
+    const viewer = current(req);
+    if (viewer) {
+      where.push(
+        "NOT EXISTS (SELECT 1 FROM user_blocks b WHERE b.blocker_id=? AND b.blocked_id=listings.owner_id)",
+      );
+      args.push(viewer.id);
+    }
     if (f.q) {
       where.push(
         "instr(lower(json_extract(data,'$.make') || ' ' || json_extract(data,'$.model') || ' ' || json_extract(data,'$.variant') || ' ' || json_extract(data,'$.city')),lower(?))>0",
@@ -819,6 +903,16 @@ export async function buildApp(
     const r = read("SELECT * FROM listings WHERE id=?", id);
     if (!r) fail(404, "Vehicle not found.");
     const u = current(req);
+    if (
+      u &&
+      u.role !== "admin" &&
+      read(
+        "SELECT 1 FROM user_blocks WHERE blocker_id=? AND blocked_id=?",
+        u.id,
+        r.owner_id,
+      )
+    )
+      fail(404, "Vehicle not found.");
     const expired = (() => {
       const d = JSON.parse(r.data);
       return !!d.paidUntil && d.paidUntil <= now();
@@ -838,6 +932,67 @@ export async function buildApp(
             : "",
       },
     };
+  });
+  app.post(
+    "/api/listings/:id/reports",
+    { config: { rateLimit: { max: 15, timeWindow: "15 minutes" } } },
+    async (req) => {
+      const actor = requireUser(req);
+      const { id } = req.params as { id: string };
+      const report = reportSchema.parse(req.body);
+      if (report.kind === "message" || report.messageId)
+        fail(400, "Choose a listing or seller to report.");
+      const listing = read(
+        "SELECT * FROM listings WHERE id=? AND status='published'",
+        id,
+      );
+      if (!listing) fail(404, "Vehicle not found.");
+      const d = JSON.parse(listing.data);
+      if (d.paidUntil && d.paidUntil <= now()) fail(404, "Vehicle not found.");
+      return saveReport(
+        actor.id,
+        listing.owner_id,
+        {
+          id: report.kind === "user" ? listing.owner_id : id,
+          listingId: id,
+          snapshot:
+            report.kind === "user"
+              ? d.sellerName
+              : [d.year, d.make, d.model, d.variant, d.description]
+                  .filter(Boolean)
+                  .join(" "),
+        },
+        report,
+      );
+    },
+  );
+  app.get("/api/me/blocks", async (req) => ({
+    items: all(
+      `SELECT u.id,u.name FROM user_blocks b JOIN users u ON u.id=b.blocked_id
+       WHERE b.blocker_id=? ORDER BY b.created_at DESC`,
+      requireUser(req).id,
+    ),
+  }));
+  app.post("/api/me/blocks/:id", async (req) => {
+    const actor = requireUser(req);
+    const { id } = req.params as { id: string };
+    if (actor.id === id) fail(400, "You can’t block your own account.");
+    if (!read("SELECT 1 FROM users WHERE id=?", id))
+      fail(404, "Account not found.");
+    run("INSERT OR IGNORE INTO user_blocks VALUES(?,?,?)", actor.id, id, now());
+    live.publish({ users: [actor.id, id], refreshUserCatalogue: true });
+    return { ok: true };
+  });
+  app.delete("/api/me/blocks/:id", async (req) => {
+    const actor = requireUser(req);
+    const { id } = req.params as { id: string };
+    run(
+      "DELETE FROM user_blocks WHERE blocker_id=? AND blocked_id=?",
+      actor.id,
+      id,
+    );
+    live.publish({ users: [actor.id, id], refreshUserCatalogue: true });
+    return { ok: true };
   });
   function checkImages(images: string[], user: Row) {
     for (const image of images)
@@ -1123,7 +1278,10 @@ export async function buildApp(
   }));
   app.get("/api/me/favourites", async (req) => ({
     items: all(
-      "SELECT l.* FROM listings l JOIN favourites f ON l.id=f.listing_id WHERE f.user_id=? AND l.status='published' ORDER BY l.created_at DESC",
+      `SELECT l.* FROM listings l JOIN favourites f ON l.id=f.listing_id
+       WHERE f.user_id=? AND l.status='published' AND NOT EXISTS (
+         SELECT 1 FROM user_blocks b WHERE b.blocker_id=f.user_id AND b.blocked_id=l.owner_id
+       ) ORDER BY l.created_at DESC`,
       requireUser(req).id,
     ).map((r) => ({ ...mapListing(r), phone: "" })),
   }));
@@ -1198,6 +1356,9 @@ export async function buildApp(
       );
       if (!l) fail(404, "Vehicle not available.");
       if (l.owner_id === u.id) fail(400, "This is your own listing.");
+      if (isBlocked(u.id, l.owner_id))
+        fail(403, "You can’t contact this seller.");
+      checkMessageContent(b.message);
       const id = randomUUID();
       run(
         "INSERT INTO leads VALUES(?,?,?,?,?,?,?,?,?)",
@@ -1279,8 +1440,68 @@ export async function buildApp(
     body: r.body,
     createdAt: r.created_at,
   });
+  const otherParticipant = (actor: Row, lead: Row): string | null =>
+    actor.id === lead.owner_id
+      ? lead.buyer_id
+      : actor.id === lead.buyer_id
+        ? lead.owner_id
+        : null;
+  app.post(
+    "/api/leads/:id/reports",
+    { config: { rateLimit: { max: 15, timeWindow: "15 minutes" } } },
+    async (req) => {
+      const { u, lead } = leadAccess(req);
+      const report = reportSchema.parse(req.body);
+      if (report.kind === "user" && !report.messageId) {
+        const subjectId = otherParticipant(u, lead);
+        const subject =
+          subjectId && read("SELECT name FROM users WHERE id=?", subjectId);
+        if (!subject) fail(404, "Account not found.");
+        return saveReport(
+          u.id,
+          subjectId,
+          {
+            id: subjectId!,
+            listingId: lead.listing_id,
+            leadId: lead.id,
+            snapshot: subject.name,
+          },
+          report,
+        );
+      }
+      if (!report.messageId || report.kind === "listing")
+        fail(400, "Choose a message or user to report.");
+      const message =
+        report.messageId === `${lead.id}:enquiry`
+          ? {
+              id: report.messageId,
+              sender_id: lead.buyer_id,
+              body: lead.message,
+            }
+          : read(
+              "SELECT id,sender_id,body FROM messages WHERE lead_id=? AND id=?",
+              lead.id,
+              report.messageId,
+            );
+      if (!message) fail(404, "Message not found.");
+      if (report.kind === "user" && !message.sender_id)
+        fail(404, "Account not found.");
+      return saveReport(
+        u.id,
+        message.sender_id,
+        {
+          id: report.kind === "user" ? message.sender_id : message.id,
+          listingId: lead.listing_id,
+          leadId: lead.id,
+          snapshot: message.body,
+        },
+        report,
+      );
+    },
+  );
   app.get("/api/leads/:id/messages", async (req) => {
     const { u, lead } = leadAccess(req);
+    const partner = otherParticipant(u, lead);
     const lastMessage = read(
       "SELECT MAX(created_at) AS latest FROM messages WHERE lead_id=? AND sender_id<>?",
       lead.id,
@@ -1310,6 +1531,17 @@ export async function buildApp(
     ).map(mapMessage);
     const vehicle = JSON.parse(lead.listing_data);
     return {
+      contact: partner
+        ? {
+            id: partner,
+            blocked: isBlocked(u.id, partner),
+            canUnblock: !!read(
+              "SELECT 1 FROM user_blocks WHERE blocker_id=? AND blocked_id=?",
+              u.id,
+              partner,
+            ),
+          }
+        : null,
       vehicle: {
         id: lead.listing_id,
         title: [vehicle.year, vehicle.make, vehicle.model, vehicle.variant]
@@ -1334,7 +1566,16 @@ export async function buildApp(
   });
   app.post("/api/leads/:id/messages", async (req) => {
     const { u, lead } = leadAccess(req);
+    const partner = otherParticipant(u, lead);
+    const recipientsForSafety = partner
+      ? [partner]
+      : [lead.buyer_id, lead.owner_id].filter(
+          (id): id is string => !!id && id !== u.id,
+        );
+    if (recipientsForSafety.some((id) => isBlocked(u.id, id)))
+      fail(403, "Messaging is unavailable in this conversation.");
     const b = chatMessageSchema.parse(req.body);
+    checkMessageContent(b.body);
     const id = randomUUID();
     run(
       "INSERT INTO messages VALUES(?,?,?,?,?)",
@@ -1354,13 +1595,13 @@ export async function buildApp(
       lead.owner_id,
       lead.buyer_id,
       ...staffParticipants,
-    ].filter((id): id is string => !!id && id !== u.id);
+    ].filter((id): id is string => !!id && id !== u.id && !isBlocked(u.id, id));
     const l = JSON.parse(lead.listing_data);
     const car = `${l.year} ${l.make} ${l.model}`;
     sendPush(
       recipients,
       `${u.name} sent a message`,
-      `About the ${car}: ${b.body.slice(0, 80)}`,
+      `You have a new message about the ${car}.`,
       { leadId: lead.id, type: "message" },
     ).catch(() => {});
     return {
@@ -1840,7 +2081,104 @@ export async function buildApp(
         "SELECT COUNT(*) AS n FROM listings WHERE status='published'",
       )!.n,
       leads: read("SELECT COUNT(*) AS n FROM leads")!.n,
+      reportsOpen: read(
+        "SELECT COUNT(*) AS n FROM content_reports WHERE status='open'",
+      )!.n,
     };
+  });
+  app.get("/api/admin/reports", async (req) => {
+    admin(req);
+    return {
+      items:
+        all(`SELECT r.id,r.kind,r.listing_id AS listingId,r.lead_id AS leadId,
+        r.subject_id AS subjectId,subject.name AS subjectName,reporter.name AS reporterName,
+        r.reason,r.details,r.snapshot,r.status,r.created_at AS createdAt
+        FROM content_reports r JOIN users reporter ON reporter.id=r.reporter_id
+        LEFT JOIN users subject ON subject.id=r.subject_id
+        ORDER BY (r.status='open') DESC,r.created_at DESC LIMIT 200`),
+    };
+  });
+  app.patch("/api/admin/reports/:id", async (req) => {
+    const actor = admin(req);
+    const { id } = req.params as { id: string };
+    const { action } = z
+      .object({
+        action: z.enum(["dismiss", "resolve", "remove-content"]),
+      })
+      .strict()
+      .parse(req.body);
+    const report = read("SELECT * FROM content_reports WHERE id=?", id);
+    if (!report) fail(404, "Report not found.");
+    if (report.status !== "open") return { ok: true };
+    const lead = report.lead_id
+      ? read(
+          "SELECT e.buyer_id,l.owner_id FROM leads e JOIN listings l ON l.id=e.listing_id WHERE e.id=?",
+          report.lead_id,
+        )
+      : null;
+    const listing =
+      report.kind === "listing"
+        ? read("SELECT * FROM listings WHERE id=?", report.target_id)
+        : null;
+    db.exec("BEGIN IMMEDIATE");
+    try {
+      if (action === "remove-content") {
+        if (report.kind === "user")
+          fail(400, "Manage the reported account from People.");
+        if (
+          report.kind === "listing" &&
+          listing &&
+          listing.status !== "rejected"
+        ) {
+          const data = JSON.parse(listing.data);
+          run(
+            "UPDATE listings SET status='rejected',featured=0,data=?,updated_at=? WHERE id=?",
+            JSON.stringify({
+              ...data,
+              rejectionReason:
+                "This listing was removed after a marketplace safety review.",
+            }),
+            now(),
+            listing.id,
+          );
+        }
+        if (report.kind === "message") {
+          const replacement = "This message was removed by AutoCars.";
+          if (report.target_id === `${report.lead_id}:enquiry`)
+            run(
+              "UPDATE leads SET message=? WHERE id=?",
+              replacement,
+              report.lead_id,
+            );
+          else
+            run(
+              "UPDATE messages SET body=? WHERE id=? AND lead_id=?",
+              replacement,
+              report.target_id,
+              report.lead_id,
+            );
+        }
+      }
+      run(
+        "UPDATE content_reports SET status=?,reviewed_at=? WHERE id=?",
+        action === "dismiss" ? "dismissed" : "resolved",
+        now(),
+        id,
+      );
+      audit(actor.id, `report.${action}`, id);
+      db.exec("COMMIT");
+    } catch (error) {
+      db.exec("ROLLBACK");
+      throw error;
+    }
+    live.publish({
+      admin: true,
+      public: action === "remove-content" && listing?.status === "published",
+      users: [listing?.owner_id, lead?.owner_id, lead?.buyer_id].filter(
+        (entry): entry is string => typeof entry === "string",
+      ),
+    });
+    return { ok: true };
   });
   app.get("/api/admin/listings", async (req) => {
     admin(req);

@@ -139,6 +139,7 @@ for (const path of [
   "/chat/lead-123",
   "/cars/car-456",
   "/workspace?tab=businesses",
+  "/workspace?tab=reports",
   "/payment?id=order-789",
 ]) {
   await tap(path);

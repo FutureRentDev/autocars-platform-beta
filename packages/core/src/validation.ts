@@ -166,6 +166,29 @@ export const authForms = {
 export const tokenSchema = z.object({ token });
 export const staffInviteSchema = z.object({ name, email }).strict();
 export const deleteAccountSchema = z.object({ password: currentPassword });
+export const reportReasons = [
+  "Harassment or threats",
+  "Scam or misleading content",
+  "Offensive or inappropriate content",
+  "Personal information or impersonation",
+  "Other",
+] as const;
+export const marketplaceConduct =
+  "Use AutoCars respectfully. Harassment, threats, hate or sexual content, scams, impersonation, spam, and sharing someone else’s private information are prohibited. AutoCars may remove content and suspend accounts that break these rules.";
+export const reportFormSchema = z.object({
+  reason: z.enum(reportReasons, "Choose a reason for this report."),
+  details: z
+    .string()
+    .trim()
+    .max(500, "Use 500 characters or fewer.")
+    .default(""),
+});
+export const reportSchema = reportFormSchema
+  .extend({
+    kind: z.enum(["listing", "message", "user"]),
+    messageId: z.string().min(1).max(100).optional(),
+  })
+  .strict();
 export const chatMessageSchema = z.object({
   body: z
     .string()

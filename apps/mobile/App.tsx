@@ -37,6 +37,13 @@ import {
   adminSection,
   type AdminSection,
 } from "./src/AdminWorkspace";
+import {
+  BlockedAccounts,
+  confirmBlock,
+  ReportButton,
+  ReportForm,
+  type ReportTarget,
+} from "./src/Moderation";
 import { resolveApiUrl } from "./src/api-url";
 import * as SecureStore from "expo-secure-store";
 import * as ImagePicker from "expo-image-picker";
@@ -70,6 +77,7 @@ import {
   listingFinanceTerms,
   listingRepayment,
   listingRepaymentBasis,
+  marketplaceConduct,
   payment,
   vehicleHighlights,
   vehicleDetailGroups,
@@ -579,10 +587,16 @@ function AutoCars() {
       id: string;
       title: string;
       listingId: string;
+      contact?: ChatThread["contact"];
     } | null>(null),
     [chatTruncated, setChatTruncated] = useState(false),
     [chatMsgs, setChatMsgs] = useState<ChatMessage[]>([]),
     [chatDraft, setChatDraft] = useState("");
+  const [chatReport, setChatReport] = useState<ReportTarget | null>(null);
+  const [listingReport, setListingReport] = useState<ReportTarget | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
+  useEffect(() => setListingReport(null), [detail?.id]);
+  useEffect(() => setChatReport(null), [chat?.id]);
   const stateRef = useRef({ filters, page }),
     detailRef = useRef<Listing | null>(null),
     liveRef = useRef<LiveClient | null>(null);
@@ -676,6 +690,7 @@ function AutoCars() {
           id: target.id,
           title: r.vehicle.title,
           listingId: r.vehicle.id,
+          contact: r.contact,
         });
         void refreshAccount();
       } else if (target.kind === "listing") {
@@ -785,14 +800,19 @@ function AutoCars() {
       if (notificationNavigation.current !== navigation) return;
       setChatMsgs(r.items);
       setChatTruncated(r.truncated);
-      setChat({ id, title: r.vehicle.title, listingId: r.vehicle.id });
+      setChat({
+        id,
+        title: r.vehicle.title,
+        listingId: r.vehicle.id,
+        contact: r.contact,
+      });
       await refreshAccount();
     } catch (e) {
       report(e);
     }
   }
   async function sendChat() {
-    if (!chat || !chatDraft.trim() || busy) return;
+    if (!chat || !chatDraft.trim() || busy || chat.contact?.blocked) return;
     setBusy(true);
     try {
       await api.post(
@@ -805,6 +825,9 @@ function AutoCars() {
       const r = await api.get<ChatThread>(`/leads/${chat.id}/messages`);
       setChatMsgs(r.items);
       setChatTruncated(r.truncated);
+      setChat((current) =>
+        current?.id === chat.id ? { ...current, contact: r.contact } : current,
+      );
     } catch (e) {
       report(e);
     } finally {
@@ -822,7 +845,12 @@ function AutoCars() {
           setChatTruncated(r.truncated);
           setChat((current) =>
             current?.id === chat.id
-              ? { ...current, title: r.vehicle.title, listingId: r.vehicle.id }
+              ? {
+                  ...current,
+                  title: r.vehicle.title,
+                  listingId: r.vehicle.id,
+                  contact: r.contact,
+                }
               : current,
           );
         }
@@ -833,6 +861,43 @@ function AutoCars() {
       clearInterval(t);
     };
   }, [chat?.id]);
+  async function changeChatBlock(
+    contact: NonNullable<ChatThread["contact"]>,
+    id: string,
+  ) {
+    if (blockBusy) return;
+    setBlockBusy(true);
+    try {
+      if (contact.canUnblock) await api.delete(`/me/blocks/${contact.id}`);
+      else await api.post(`/me/blocks/${contact.id}`);
+      const thread = await api.get<ChatThread>(`/leads/${id}/messages`);
+      setChat((current) =>
+        current?.id === id ? { ...current, contact: thread.contact } : current,
+      );
+      notify(
+        "AutoCars",
+        contact.canUnblock ? "Account unblocked." : "Account blocked.",
+      );
+    } catch (error) {
+      report(error);
+    } finally {
+      setBlockBusy(false);
+    }
+  }
+  async function blockSeller(car: Listing) {
+    if (blockBusy) return;
+    setBlockBusy(true);
+    try {
+      await api.post(`/me/blocks/${car.ownerId}`);
+      setDetail((current) => (current?.id === car.id ? null : current));
+      await Promise.all([load(), refreshAccount()]);
+      notify("Seller blocked", "You can manage blocked accounts in Account.");
+    } catch (error) {
+      report(error);
+    } finally {
+      setBlockBusy(false);
+    }
+  }
   function clearAccount() {
     setUser(null);
     setWorkspaceTab(null);
@@ -1859,6 +1924,7 @@ function AutoCars() {
                       >
                         Mark as great value — priced to sell
                       </CheckBox>
+                      <Text style={s.small}>{marketplaceConduct}</Text>
                       <CheckBox value={consent} onChange={setConsent}>
                         I have the right to advertise this car, the details are
                         accurate, and I accept the marketplace terms.
@@ -2055,6 +2121,7 @@ function AutoCars() {
                     }
                     notify={notify}
                   />
+                  <BlockedAccounts key={user.id} api={api} />
                   <Text style={s.muted}>
                     {user.verified ? "Email verified" : "Email not verified"}
                   </Text>
@@ -2489,9 +2556,12 @@ function AutoCars() {
                     />
                   )}
                   {authMode === "register" && (
-                    <CheckBox value={consent} onChange={setConsent}>
-                      I accept the privacy notice and marketplace terms.
-                    </CheckBox>
+                    <>
+                      <Text style={s.small}>{marketplaceConduct}</Text>
+                      <CheckBox value={consent} onChange={setConsent}>
+                        I accept the privacy notice and marketplace terms.
+                      </CheckBox>
+                    </>
                   )}
                   <Button disabled={busy} onPress={signIn}>
                     {busy
@@ -2824,6 +2894,62 @@ function AutoCars() {
                 ))}
                 <Text style={s.subtitle}>Meet your next car.</Text>
                 <Text style={s.muted}>{detail.description}</Text>
+                {detail.status === "published" &&
+                  user?.id !== detail.ownerId && (
+                    <>
+                      <View style={[s.row, { flexWrap: "wrap", gap: 8 }]}>
+                        {user ? (
+                          <>
+                            <ReportButton
+                              label="Report listing"
+                              onPress={() =>
+                                setListingReport({
+                                  path: `/listings/${detail.id}/reports`,
+                                  kind: "listing",
+                                  label: "Report listing",
+                                })
+                              }
+                            />
+                            <ReportButton
+                              label="Report seller"
+                              onPress={() =>
+                                setListingReport({
+                                  path: `/listings/${detail.id}/reports`,
+                                  kind: "user",
+                                  label: "Report seller",
+                                })
+                              }
+                            />
+                            {user.role !== "admin" && (
+                              <ReportButton
+                                label="Block seller"
+                                disabled={blockBusy}
+                                onPress={() =>
+                                  confirmBlock(() => void blockSeller(detail))
+                                }
+                              />
+                            )}
+                          </>
+                        ) : (
+                          <ReportButton
+                            label="Sign in to report this listing"
+                            onPress={() => {
+                              setDetail(null);
+                              setTab("Account");
+                            }}
+                          />
+                        )}
+                      </View>
+                      {listingReport && (
+                        <ReportForm
+                          key={listingReport.kind}
+                          api={api}
+                          target={listingReport}
+                          close={() => setListingReport(null)}
+                        />
+                      )}
+                    </>
+                  )}
                 <Button outline onPress={() => favourite(detail)}>
                   {saved.some((c) => c.id === detail.id)
                     ? "♥ Saved"
@@ -3027,6 +3153,11 @@ function AutoCars() {
               for removal of those records and backup retention details.
             </Text>
             <Text style={s.subtitle}>Marketplace terms</Text>
+            <Text style={s.muted}>{marketplaceConduct}</Text>
+            <Text style={s.muted}>
+              Report listings, sellers or messages from the page where you see
+              them. Manage blocked accounts in Account.
+            </Text>
             <Text style={s.muted}>
               Only list cars you have the right to advertise. Be accurate,
               inspect cars before buying, and verify ownership and payment
@@ -3160,93 +3291,180 @@ function AutoCars() {
                 <Text style={s.close}>×</Text>
               </Pressable>
             </View>
-            <ScrollView
-              ref={chatScroll}
-              style={s.flex}
-              contentContainerStyle={{
-                padding: 20,
-                gap: 10,
-                flexGrow: 1,
-                justifyContent: "flex-end",
-              }}
-              keyboardShouldPersistTaps="handled"
-              keyboardDismissMode={
-                Platform.OS === "ios" ? "interactive" : "on-drag"
-              }
-              onContentSizeChange={() => scrollChatToLatest()}
-              onLayout={() => scrollChatToLatest()}
-              scrollEventThrottle={16}
-              onScroll={({
-                nativeEvent: { contentOffset, contentSize, layoutMeasurement },
-              }) => {
-                followChat.current =
-                  contentSize.height -
-                    layoutMeasurement.height -
-                    contentOffset.y <
-                  80;
-                if (followChat.current) forceChatLatest.current = false;
-              }}
-            >
-              {chatTruncated && (
-                <Text style={s.small}>
-                  Original enquiry and the latest 500 replies.
-                </Text>
-              )}
-              {!chatMsgs.length && (
-                <Text style={[s.muted, { textAlign: "center", marginTop: 40 }]}>
-                  No messages yet — say hello to get the conversation started.
-                </Text>
-              )}
-              {chatMsgs.map((m) => {
-                const own = m.senderId === user?.id;
-                return (
-                  <View
-                    key={m.id}
-                    style={[s.bubble, own ? s.bubbleOwn : s.bubbleOther]}
-                  >
-                    {!own && <Text style={s.bubbleSender}>{m.senderName}</Text>}
-                    <Text style={own ? s.bubbleOwnText : s.bubbleText}>
-                      {m.body}
-                    </Text>
-                    <Text style={own ? s.bubbleOwnTime : s.bubbleTime}>
-                      {new Date(m.createdAt).toLocaleTimeString("en-ZA", {
-                        hour: "2-digit",
-                        minute: "2-digit",
-                      })}
-                    </Text>
-                  </View>
-                );
-              })}
-            </ScrollView>
-            <View style={s.chatBar} onLayout={() => scrollChatToLatest()}>
-              <TextInput
-                accessibilityLabel="Message"
-                style={s.chatInput}
-                value={chatDraft}
-                onChangeText={setChatDraft}
-                placeholder="Write a message…"
-                placeholderTextColor="#8d8d88"
-                multiline
-                maxLength={2000}
-                onFocus={() => {
-                  followChat.current = true;
-                  forceChatLatest.current = true;
-                  requestAnimationFrame(() => scrollChatToLatest());
-                }}
-              />
-              <Pressable
-                accessibilityRole="button"
-                accessibilityLabel="Send message"
+            {chat?.contact && !chatReport && (
+              <View
                 style={[
-                  s.chatSend,
-                  (!chatDraft.trim() || busy) && { opacity: 0.4 },
+                  s.row,
+                  {
+                    flexWrap: "wrap",
+                    gap: 8,
+                    paddingHorizontal: 20,
+                    paddingVertical: 6,
+                  },
                 ]}
-                disabled={!chatDraft.trim() || busy}
-                onPress={sendChat}
               >
-                <Text style={s.chatSendText}>Send</Text>
-              </Pressable>
-            </View>
+                <ReportButton
+                  label="Report user"
+                  onPress={() =>
+                    setChatReport({
+                      path: `/leads/${chat.id}/reports`,
+                      kind: "user",
+                      label: "Report user",
+                    })
+                  }
+                />
+                {(!chat.contact.blocked || chat.contact.canUnblock) && (
+                  <ReportButton
+                    label={
+                      chat.contact.canUnblock ? "Unblock user" : "Block user"
+                    }
+                    disabled={blockBusy}
+                    onPress={() => {
+                      const contact = chat.contact;
+                      if (!contact) return;
+                      if (contact.canUnblock)
+                        void changeChatBlock(contact, chat.id);
+                      else
+                        confirmBlock(
+                          () => void changeChatBlock(contact, chat.id),
+                        );
+                    }}
+                  />
+                )}
+              </View>
+            )}
+            {chatReport ? (
+              <ScrollView
+                keyboardShouldPersistTaps="handled"
+                contentContainerStyle={s.content}
+              >
+                <ReportForm
+                  key={chatReport.messageId || chatReport.kind}
+                  api={api}
+                  target={chatReport}
+                  close={() => setChatReport(null)}
+                />
+              </ScrollView>
+            ) : (
+              <ScrollView
+                ref={chatScroll}
+                style={s.flex}
+                contentContainerStyle={{
+                  padding: 20,
+                  gap: 10,
+                  flexGrow: 1,
+                  justifyContent: "flex-end",
+                }}
+                keyboardShouldPersistTaps="handled"
+                keyboardDismissMode={
+                  Platform.OS === "ios" ? "interactive" : "on-drag"
+                }
+                onContentSizeChange={() => scrollChatToLatest()}
+                onLayout={() => scrollChatToLatest()}
+                scrollEventThrottle={16}
+                onScroll={({
+                  nativeEvent: {
+                    contentOffset,
+                    contentSize,
+                    layoutMeasurement,
+                  },
+                }) => {
+                  followChat.current =
+                    contentSize.height -
+                      layoutMeasurement.height -
+                      contentOffset.y <
+                    80;
+                  if (followChat.current) forceChatLatest.current = false;
+                }}
+              >
+                {chatTruncated && (
+                  <Text style={s.small}>
+                    Original enquiry and the latest 500 replies.
+                  </Text>
+                )}
+                {!chatMsgs.length && (
+                  <Text
+                    style={[s.muted, { textAlign: "center", marginTop: 40 }]}
+                  >
+                    No messages yet — say hello to get the conversation started.
+                  </Text>
+                )}
+                {chatMsgs.map((m) => {
+                  const own = m.senderId === user?.id;
+                  return (
+                    <View
+                      key={m.id}
+                      style={[s.bubble, own ? s.bubbleOwn : s.bubbleOther]}
+                    >
+                      {!own && (
+                        <Text style={s.bubbleSender}>{m.senderName}</Text>
+                      )}
+                      <Text style={own ? s.bubbleOwnText : s.bubbleText}>
+                        {m.body}
+                      </Text>
+                      <Text style={own ? s.bubbleOwnTime : s.bubbleTime}>
+                        {new Date(m.createdAt).toLocaleTimeString("en-ZA", {
+                          hour: "2-digit",
+                          minute: "2-digit",
+                        })}
+                      </Text>
+                      {!own && chat && (
+                        <ReportButton
+                          label="Report message"
+                          onPress={() => {
+                            Keyboard.dismiss();
+                            setChatReport({
+                              path: `/leads/${chat.id}/reports`,
+                              messageId: m.id,
+                              kind: "message",
+                              label: "Report message",
+                            });
+                          }}
+                        />
+                      )}
+                    </View>
+                  );
+                })}
+              </ScrollView>
+            )}
+            {chatReport ? null : chat?.contact?.blocked ? (
+              <Text
+                style={[s.muted, { padding: 18 }]}
+                accessibilityRole="alert"
+              >
+                Messaging is unavailable in this conversation.
+              </Text>
+            ) : (
+              <View style={s.chatBar} onLayout={() => scrollChatToLatest()}>
+                <TextInput
+                  accessibilityLabel="Message"
+                  style={s.chatInput}
+                  value={chatDraft}
+                  onChangeText={setChatDraft}
+                  placeholder="Write a message…"
+                  placeholderTextColor="#8d8d88"
+                  multiline
+                  maxLength={2000}
+                  onFocus={() => {
+                    followChat.current = true;
+                    forceChatLatest.current = true;
+                    requestAnimationFrame(() => scrollChatToLatest());
+                  }}
+                />
+                <Pressable
+                  accessibilityRole="button"
+                  accessibilityLabel="Send message"
+                  style={[
+                    s.chatSend,
+                    (!chatDraft.trim() || busy) && { opacity: 0.4 },
+                  ]}
+                  disabled={!chatDraft.trim() || busy}
+                  onPress={sendChat}
+                >
+                  <Text style={s.chatSendText}>Send</Text>
+                </Pressable>
+              </View>
+            )}
           </SafeAreaView>
         </KeyboardAvoidingView>
       </Modal>

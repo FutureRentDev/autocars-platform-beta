@@ -22,6 +22,7 @@ import {
   userErrorMessage,
   type ApiClient,
   type BusinessApplication,
+  type ContentReport,
   type Lead,
   type Listing,
 } from "@autocars/core";
@@ -32,6 +33,7 @@ const sections = {
   leads: "Enquiries",
   businesses: "Business applications",
   users: "People",
+  reports: "Reports",
   audit: "Activity log",
   payments: "Payment history",
 };
@@ -47,6 +49,7 @@ type Overview = {
   businessPending: number;
   users: number;
   leads: number;
+  reportsOpen: number;
 };
 type Person = {
   id: string;
@@ -76,18 +79,20 @@ function Button({
   disabled,
   selected,
   badge,
+  badgeLabel = "listings awaiting review",
 }: {
   children: string;
   onPress: () => void;
   disabled?: boolean;
   selected?: boolean;
   badge?: number;
+  badgeLabel?: string;
 }) {
   return (
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={
-        badge ? `${children}, ${badge} listings awaiting review` : children
+        badge ? `${children}, ${badge} ${badgeLabel}` : children
       }
       accessibilityState={{ disabled, selected }}
       disabled={disabled}
@@ -676,7 +681,14 @@ export function AdminWorkspace({
             <Button
               key={section}
               selected={section === tab}
-              badge={section === "inventory" ? overview?.pending : undefined}
+              badge={
+                section === "inventory"
+                  ? overview?.pending
+                  : section === "reports"
+                    ? overview?.reportsOpen
+                    : undefined
+              }
+              badgeLabel={section === "reports" ? "open reports" : undefined}
               onPress={() => setTab(section)}
             >
               {sections[section]}
@@ -818,6 +830,113 @@ export function AdminWorkspace({
           />
         )}
         {tab === "users" && <People {...{ api, revision, currentId }} />}
+        {tab === "reports" && (
+          <Resource<ContentReport>
+            api={api}
+            path="/admin/reports"
+            revision={revision}
+            title="Content reports"
+            onRefresh={() => reloadOverview((value) => value + 1)}
+            render={(entry, mutate, busy) => (
+              <Card title={`${entry.reason} · ${entry.kind}`}>
+                <Text style={styles.meta}>
+                  {entry.status} ·{" "}
+                  {new Date(entry.createdAt).toLocaleDateString("en-ZA")}
+                </Text>
+                <Text style={styles.meta}>
+                  Reported by {entry.reporterName}
+                  {entry.subjectName ? ` · About ${entry.subjectName}` : ""}
+                </Text>
+                {!!entry.snapshot && (
+                  <Text style={styles.meta}>{entry.snapshot}</Text>
+                )}
+                {!!entry.details && (
+                  <Text style={styles.meta}>{entry.details}</Text>
+                )}
+                <View style={styles.actions}>
+                  <Button
+                    onPress={() => {
+                      void api
+                        .get<{ listing: Listing }>(
+                          `/listings/${entry.listingId}`,
+                        )
+                        .then(({ listing }) => openCar(listing))
+                        .catch((e) =>
+                          Alert.alert(
+                            "Listing unavailable",
+                            userErrorMessage(e),
+                          ),
+                        );
+                    }}
+                  >
+                    View listing
+                  </Button>
+                  {!!entry.leadId && (
+                    <Button
+                      onPress={() =>
+                        openChat(entry.leadId!, "Reported conversation")
+                      }
+                    >
+                      View conversation
+                    </Button>
+                  )}
+                  {!!entry.subjectId && (
+                    <Button onPress={() => setTab("users")}>Open People</Button>
+                  )}
+                </View>
+                {entry.status === "open" && (
+                  <View style={styles.actions}>
+                    {entry.kind !== "user" && (
+                      <Button
+                        disabled={busy}
+                        onPress={() =>
+                          confirm(
+                            "Remove reported content?",
+                            "The content will be removed from public listings or from the conversation.",
+                            "Remove content",
+                            () =>
+                              void mutate(() =>
+                                api.patch(`/admin/reports/${entry.id}`, {
+                                  action: "remove-content",
+                                }),
+                              ),
+                            true,
+                          )
+                        }
+                      >
+                        Remove content
+                      </Button>
+                    )}
+                    <Button
+                      disabled={busy}
+                      onPress={() =>
+                        void mutate(() =>
+                          api.patch(`/admin/reports/${entry.id}`, {
+                            action: "resolve",
+                          }),
+                        )
+                      }
+                    >
+                      Resolve
+                    </Button>
+                    <Button
+                      disabled={busy}
+                      onPress={() =>
+                        void mutate(() =>
+                          api.patch(`/admin/reports/${entry.id}`, {
+                            action: "dismiss",
+                          }),
+                        )
+                      }
+                    >
+                      Dismiss
+                    </Button>
+                  </View>
+                )}
+              </Card>
+            )}
+          />
+        )}
         {tab === "audit" && (
           <Resource<Activity>
             api={api}

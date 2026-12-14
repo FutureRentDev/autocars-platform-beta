@@ -2647,6 +2647,40 @@ tr:last-child td {
   }
 }
 
+.listing-safety {
+  margin: 16px 0;
+}
+.chat-safety {
+  margin: 8px 14px;
+}
+.moderation-form {
+  background: #1c1c1c;
+  color: #f5f5f3;
+  border: 1px solid #555;
+  border-radius: 10px;
+  padding: 12px;
+  margin: 8px 0;
+}
+.moderation-form h3 {
+  margin: 0;
+}
+.chat-modal > .moderation-form {
+  margin: 0 14px;
+  max-height: 55%;
+  overflow-y: auto;
+  flex-shrink: 0;
+}
+.chat-bubble .chat-report-action {
+  display: block;
+  font-size: 12px;
+  padding: 8px 0 0;
+}
+.moderation-report blockquote {
+  margin: 0 0 1rem;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+
 .account-type > span {
   display: block;
   font-size: 11px;

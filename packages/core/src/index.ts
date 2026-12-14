@@ -110,6 +110,22 @@ export type ChatThread = {
   items: ChatMessage[];
   vehicle: { id: string; title: string };
   truncated: boolean;
+  contact?: { id: string; blocked: boolean; canUnblock: boolean } | null;
+};
+export type BlockedUser = { id: string; name: string };
+export type ContentReport = {
+  id: string;
+  kind: "listing" | "message" | "user";
+  listingId: string;
+  leadId: string | null;
+  subjectId: string | null;
+  subjectName: string | null;
+  reporterName: string;
+  reason: string;
+  details: string;
+  snapshot: string;
+  status: "open" | "resolved" | "dismissed";
+  createdAt: string;
 };
 export type Enquiry = {
   id: string;

@@ -77,5 +77,33 @@ INSERT OR IGNORE INTO migrations(version) VALUES(1);
     db.exec(`BEGIN;
     CREATE TABLE deactivated_users(user_id TEXT PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,deactivated_at TEXT NOT NULL);
     INSERT INTO migrations(version) VALUES(10);COMMIT;`);
+  db.exec(`BEGIN IMMEDIATE;
+    CREATE TABLE IF NOT EXISTS user_blocks(
+      blocker_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      blocked_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      created_at TEXT NOT NULL,
+      PRIMARY KEY(blocker_id, blocked_id),
+      CHECK(blocker_id <> blocked_id)
+    );
+    CREATE TABLE IF NOT EXISTS content_reports(
+      id TEXT PRIMARY KEY,
+      reporter_id TEXT NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      subject_id TEXT REFERENCES users(id) ON DELETE CASCADE,
+      kind TEXT NOT NULL,
+      target_id TEXT NOT NULL,
+      listing_id TEXT NOT NULL,
+      lead_id TEXT,
+      reason TEXT NOT NULL,
+      details TEXT NOT NULL,
+      snapshot TEXT NOT NULL,
+      status TEXT NOT NULL DEFAULT 'open',
+      created_at TEXT NOT NULL,
+      reviewed_at TEXT
+    );
+    CREATE UNIQUE INDEX IF NOT EXISTS content_reports_open
+      ON content_reports(reporter_id, kind, target_id) WHERE status='open';
+    CREATE INDEX IF NOT EXISTS content_reports_status ON content_reports(status, created_at);
+    INSERT OR IGNORE INTO migrations(version) VALUES(11);
+    COMMIT;`);
   return db;
 }

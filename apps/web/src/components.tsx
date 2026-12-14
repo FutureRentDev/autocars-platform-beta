@@ -41,6 +41,7 @@ import {
   type ChatThread,
 } from "@autocars/core";
 import { api, useApp, useLoad } from "./lib";
+import { ReportForm, type ReportTarget } from "./Moderation";
 export function Logo() {
   return (
     <Link className="logo" to="/" aria-label={`${brand.name} home`}>
@@ -559,6 +560,9 @@ export function ChatModal({
   const { user, notify, subscribeLive } = useApp();
   const [items, setItems] = useState<ChatMessage[]>([]);
   const [vehicle, setVehicle] = useState<ChatThread["vehicle"] | null>(null);
+  const [contact, setContact] = useState<ChatThread["contact"]>(null);
+  const [reportTarget, setReportTarget] = useState<ReportTarget | null>(null);
+  const [blockBusy, setBlockBusy] = useState(false);
   const [truncated, setTruncated] = useState(false);
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
@@ -577,6 +581,7 @@ export function ChatModal({
       const r = await api.get<ChatThread>(`/leads/${leadId}/messages`);
       setItems(r.items);
       setVehicle(r.vehicle);
+      setContact(r.contact);
       setTruncated(r.truncated);
     } catch (e) {
       notify((e as Error).message);
@@ -586,6 +591,8 @@ export function ChatModal({
     followLatest.current = true;
     setItems([]);
     setVehicle(null);
+    setContact(null);
+    setReportTarget(null);
     setDraft("");
     load();
     const off = subscribeLive((t) => {
@@ -622,7 +629,7 @@ export function ChatModal({
   }, []);
   async function send() {
     const body = draft.trim();
-    if (!body || busy) return;
+    if (!body || busy || contact?.blocked) return;
     setBusy(true);
     try {
       await api.post(
@@ -636,6 +643,28 @@ export function ChatModal({
       notify(userErrorMessage(e));
     } finally {
       setBusy(false);
+    }
+  }
+  const reportPath = `/leads/${leadId}/reports`;
+  async function changeBlock() {
+    if (!contact || blockBusy) return;
+    if (
+      !contact.canUnblock &&
+      !window.confirm(
+        "Block this user? Neither of you will be able to message the other.",
+      )
+    )
+      return;
+    setBlockBusy(true);
+    try {
+      if (contact.canUnblock) await api.delete(`/me/blocks/${contact.id}`);
+      else await api.post(`/me/blocks/${contact.id}`);
+      await load();
+      notify(contact.canUnblock ? "Account unblocked." : "Account blocked.");
+    } catch (e) {
+      notify(userErrorMessage(e));
+    } finally {
+      setBlockBusy(false);
     }
   }
   return (
@@ -674,6 +703,38 @@ export function ChatModal({
             <X size={20} />
           </button>
         </div>
+        {contact && (
+          <div className="button-row chat-safety">
+            <button
+              className="button outline small"
+              onClick={() =>
+                setReportTarget({
+                  path: reportPath,
+                  kind: "user",
+                  label: "Report user",
+                })
+              }
+            >
+              Report user
+            </button>
+            {(!contact.blocked || contact.canUnblock) && (
+              <button
+                className="button outline small"
+                disabled={blockBusy}
+                onClick={changeBlock}
+              >
+                {contact.canUnblock ? "Unblock user" : "Block user"}
+              </button>
+            )}
+          </div>
+        )}
+        {reportTarget && (
+          <ReportForm
+            key={reportTarget.messageId || reportTarget.kind}
+            target={reportTarget}
+            close={() => setReportTarget(null)}
+          />
+        )}
         <div
           className="chat-messages"
           ref={messagesRef}
@@ -708,36 +769,57 @@ export function ChatModal({
                   minute: "2-digit",
                 })}
               </time>
+              {m.senderId !== user?.id && (
+                <button
+                  className="text-button chat-report-action"
+                  onClick={() =>
+                    setReportTarget({
+                      path: reportPath,
+                      messageId: m.id,
+                      kind: "message",
+                      label: "Report message",
+                    })
+                  }
+                >
+                  Report message
+                </button>
+              )}
             </div>
           ))}
         </div>
-        <form
-          className="chat-input"
-          onSubmit={(e) => {
-            e.preventDefault();
-            send();
-          }}
-        >
-          <input
-            value={draft}
-            onChange={(e) => setDraft(e.target.value)}
-            placeholder="Write a message…"
-            maxLength={2000}
-            aria-label="Message"
-            onFocus={() => {
-              followLatest.current = true;
-              requestAnimationFrame(scrollToLatest);
+        {contact?.blocked ? (
+          <p className="chat-safety" role="status">
+            Messaging is unavailable in this conversation.
+          </p>
+        ) : (
+          <form
+            className="chat-input"
+            onSubmit={(e) => {
+              e.preventDefault();
+              send();
             }}
-          />
-          <button
-            className="button dark small"
-            type="submit"
-            disabled={busy || !draft.trim()}
-            aria-label="Send message"
           >
-            <Send size={15} />
-          </button>
-        </form>
+            <input
+              value={draft}
+              onChange={(e) => setDraft(e.target.value)}
+              placeholder="Write a message…"
+              maxLength={2000}
+              aria-label="Message"
+              onFocus={() => {
+                followLatest.current = true;
+                requestAnimationFrame(scrollToLatest);
+              }}
+            />
+            <button
+              className="button dark small"
+              type="submit"
+              disabled={busy || !draft.trim()}
+              aria-label="Send message"
+            >
+              <Send size={15} />
+            </button>
+          </form>
+        )}
       </div>
     </div>
   );

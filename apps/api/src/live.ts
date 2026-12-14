@@ -1,6 +1,11 @@
 import type { WebSocket } from "ws";
 type Identity = { id: string; role: string };
-export type Change = { public?: boolean; users?: string[]; admin?: boolean };
+export type Change = {
+  public?: boolean;
+  users?: string[];
+  admin?: boolean;
+  refreshUserCatalogue?: boolean;
+};
 export class LiveHub {
   private clients = new Map<
     WebSocket,
@@ -91,6 +96,12 @@ export class LiveHub {
       }
       const topics: string[] = [];
       if (change.public) topics.push("catalogue");
+      if (
+        user &&
+        change.refreshUserCatalogue &&
+        change.users?.includes(user.id)
+      )
+        topics.push("catalogue");
       if (
         user &&
         (change.users?.includes(user.id) ||

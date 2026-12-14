@@ -1,4 +1,5 @@
 import { adExpired, ListingActions } from "./ListingActions";
+import { BlockedAccounts, ReportsPanel } from "./Moderation";
 import { ProfilePanel } from "./ProfilePanel";
 import { NotificationsPanel, disableWebPush } from "./pwa";
 import { useEffect, useState, type FormEvent } from "react";
@@ -32,6 +33,7 @@ import {
   listingFormSchema,
   listingPhotosStep,
   listingVehicleStep,
+  marketplaceConduct,
   parseForm,
   staffInviteSchema,
   userErrorMessage,
@@ -187,6 +189,7 @@ export function Account() {
           </div>
         </div>
         <NotificationsPanel />
+        <BlockedAccounts />
         <div className="panel">
           <h3>Account settings</h3>
           <p>Manage your sign-in or remove your account.</p>
@@ -449,10 +452,13 @@ export function Account() {
           )}
 
           {mode === "register" && (
-            <label className="checkbox">
-              <input name="consent" type="checkbox" required />I accept the
-              marketplace terms and privacy notice.
-            </label>
+            <>
+              <p className="fine-print">{marketplaceConduct}</p>
+              <label className="checkbox">
+                <input name="consent" type="checkbox" required />I accept the
+                marketplace terms and privacy notice.
+              </label>
+            </>
           )}
           <button className="button dark full" disabled={busy}>
             {busy
@@ -879,6 +885,7 @@ function SellContent() {
               advertise this vehicle, that the details are accurate, and that I
               accept the marketplace terms.
             </label>
+            <p className="fine-print">{marketplaceConduct}</p>
             <p className="fine-print">
               AutoCars will contact you to agree on advertising terms before
               publishing. Editing a listing sends it back for review.
@@ -927,8 +934,14 @@ type WorkspaceUser = {
   active: boolean;
 };
 
-function AdminPeople({ currentId }: { currentId: string }) {
-  const [query, setQuery] = useState("");
+function AdminPeople({
+  currentId,
+  initialQuery = "",
+}: {
+  currentId: string;
+  initialQuery?: string;
+}) {
+  const [query, setQuery] = useState(initialQuery);
   const { data, error, loading, reload } = useLoad<{ items: WorkspaceUser[] }>(
     `/admin/users?q=${encodeURIComponent(query.trim())}`,
     { items: [] },
@@ -1146,7 +1159,7 @@ function WorkspaceContent() {
         "inventory",
         "leads",
         ...(isAdmin
-          ? ["businesses", "payments", "users", "audit"]
+          ? ["businesses", "payments", "users", "audit", "reports"]
           : isBusiness
             ? ["business"]
             : []),
@@ -1243,6 +1256,7 @@ function WorkspaceContent() {
                   icon: Mail,
                 },
                 { key: "users", label: "People", icon: Users },
+                { key: "reports", label: "Reports", icon: ShieldCheck },
                 { key: "audit", label: "Activity log", icon: Clock },
               ]
             : isBusiness
@@ -1267,6 +1281,14 @@ function WorkspaceContent() {
           >
             <t.icon size={17} />
             {t.label}
+            {t.key === "reports" && stats?.reportsOpen > 0 && (
+              <span
+                className="review-count"
+                aria-label={`${stats.reportsOpen} open reports`}
+              >
+                {stats.reportsOpen}
+              </span>
+            )}
             {t.key === "inventory" &&
               (isAdmin ? (
                 stats?.pending > 0 && (
@@ -1306,9 +1328,11 @@ function WorkspaceContent() {
                       ? "Dealers welcome. Terms agreed."
                       : tab === "business"
                         ? "Your business account."
-                        : tab === "users"
-                          ? "People"
-                          : "Every move, recorded."}
+                        : tab === "reports"
+                          ? "Content reports"
+                          : tab === "users"
+                            ? "People"
+                            : "Every move, recorded."}
             </h1>
             <p className="muted">
               {isAdmin
@@ -1516,8 +1540,13 @@ function WorkspaceContent() {
         {tab === "payments" && isAdmin && <AdminPayments />}
         {tab === "business" && isBusiness && <BusinessPanel />}
         {tab === "users" && isAdmin && user && (
-          <AdminPeople currentId={user.id} />
+          <AdminPeople
+            key={routeParams.get("user") || ""}
+            currentId={user.id}
+            initialQuery={routeParams.get("user") || ""}
+          />
         )}
+        {tab === "reports" && isAdmin && <ReportsPanel openChat={setChat} />}
         {tab === "audit" && (
           <div className="table-scroll">
             <table>

@@ -1,5 +1,6 @@
 import { InstallAppButton } from "./pwa";
 import { adExpired, ListingActions } from "./ListingActions";
+import { ListingSafety } from "./Moderation";
 import { useEffect, useState } from "react";
 import {
   Link,
@@ -30,6 +31,7 @@ import {
   ApiError,
   brand,
   enquirySchema,
+  marketplaceConduct,
   financeSchema,
   validationFeedback,
   parseForm,
@@ -708,6 +710,14 @@ export function Detail() {
           </section>
           <h3>Meet your next car.</h3>
           <p className="description">{car.description}</p>
+          {car.status === "published" && (
+            <ListingSafety
+              key={car.id}
+              id={car.id}
+              sellerId={car.ownerId}
+              onBlocked={() => navigate("/cars", { replace: true })}
+            />
+          )}
           <button className="button outline" onClick={() => toggleCompare(car)}>
             <ArrowLeftRight size={16} />
             Add to comparison
@@ -1214,6 +1224,13 @@ export function Legal() {
         are reviewed before publication, but this does not guarantee vehicle
         condition or seller identity. Inspect the car, verify documentation and
         use secure payment methods.
+      </p>
+      <h2>Marketplace conduct</h2>
+      <p>{marketplaceConduct}</p>
+      <p>
+        Report listings, sellers, or messages from the page where you see them.
+        AutoCars reviews reports and can remove content or suspend accounts. You
+        can block another account and manage your blocks under Account.
       </p>
       <h2>Finance</h2>
       <p>
